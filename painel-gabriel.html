@@ -78,16 +78,17 @@ function agendarMeiaNoitePainel() {
 }
 
 function renderTudo() {
-  let gTotal=0, gVendas=0, gVendoes=0, gTrocas=0, gSaiu=0;
+  let gTotal=0, gVendas=0, gVendoes=0, gTrocas=0, gSaiu=0, gWpp=0;
   LOJAS.forEach(l => {
-    const a = dadosLojas[l.id].atend.filter(x=>x.resultado!=='whatsapp');
+    const a = dadosLojas[l.id].atend;
     gTotal   += a.length;
     gVendas  += a.filter(x=>x.resultado==='venda').length;
     gVendoes += a.filter(x=>x.resultado==='vendao').length;
+    gWpp += a.filter(x=>x.resultado==='whatsapp').length;
     gTrocas  += a.filter(x=>x.resultado==='troca_s'||x.resultado==='troca_c').length;
     gSaiu    += a.filter(x=>x.resultado==='saiu').length;
   });
-  const gConv = gTotal>0 ? Math.round(((gVendas+gVendoes)/gTotal)*100) : 0;
+  const gConv = gTotal>0 ? Math.round(((gVendas+gVendoes+gWpp)/gTotal)*100) : 0;
   document.getElementById('g-total').textContent=gTotal;
   document.getElementById('g-vendas').textContent=gVendas;
   document.getElementById('g-vendoes').textContent=gVendoes;
@@ -99,14 +100,14 @@ function renderTudo() {
   const grid = document.getElementById('lojas-grid');
   grid.innerHTML = LOJAS.map(l => {
     const fila  = dadosLojas[l.id].fila;
-    const atend = dadosLojas[l.id].atend.filter(x=>x.resultado!=='whatsapp');
+    const atend = dadosLojas[l.id].atend;
     const wppL = dadosLojas[l.id].atend.filter(x=>x.resultado==='whatsapp').length;
     const total  = atend.length;
     const vendas = atend.filter(a=>a.resultado==='venda').length;
     const vendoes= atend.filter(a=>a.resultado==='vendao').length;
     const trocas = atend.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
     const saiu   = atend.filter(a=>a.resultado==='saiu').length;
-    const conv   = total>0?Math.round(((vendas+vendoes)/total)*100):0;
+    const conv   = total>0?Math.round(((vendas+vendoes+wppL)/total)*100):0;
     const naVez  = fila.find(v=>v.status==='aguarda');
     const atendendo = fila.filter(v=>v.status==='atendendo').map(v=>v.nome);
     const almoco    = fila.filter(v=>v.status==='almoco').map(v=>v.nome);
@@ -147,18 +148,18 @@ function renderCardsHoje(){
   const vend={}, horas={};
   const linhas=ordem.map(id=>{
     const todos=dadosLojas[id]?.atend||[];
-    const a=todos.filter(x=>x.resultado!=='whatsapp');
+    const a=todos;
     const total=a.length, vendas=a.filter(x=>x.resultado==='venda').length, vendoes=a.filter(x=>x.resultado==='vendao').length;
     const w=todos.filter(x=>x.resultado==='whatsapp').length, trocas=a.filter(x=>x.resultado==='troca_s'||x.resultado==='troca_c').length, saiu=a.filter(x=>x.resultado==='saiu').length;
-    const conv=total?Math.round((vendas+vendoes)*100/total):0;
+    const conv=total?Math.round((vendas+vendoes+w)*100/total):0;
     T+=total;V+=vendas;VD+=vendoes;W+=w;TR+=trocas;S+=saiu;
     a.forEach(x=>{
-      if(x.vendedora){const k=id+'|'+x.vendedora;if(!vend[k])vend[k]={nome:x.vendedora,loja:nomes[id],at:0,v:0};vend[k].at++;if(x.resultado==='venda'||x.resultado==='vendao')vend[k].v++;}
+      if(x.vendedora){const k=id+'|'+x.vendedora;if(!vend[k])vend[k]={nome:x.vendedora,loja:nomes[id],at:0,v:0};vend[k].at++;if(x.resultado==='venda'||x.resultado==='vendao'||x.resultado==='whatsapp')vend[k].v++;}
       if(x.hora){const h=parseInt(String(x.hora).slice(0,2),10);if(h>=8&&h<=21)horas[h]=(horas[h]||0)+1;}
     });
     return `<div class="dh-row"><div class="dh-store"><i style="background:${cores[id]}"></i>${nomes[id]}</div><b>${total}</b><b>${vendas}</b><b>${vendoes}</b><b>${w}</b><b>${trocas}</b><b>${saiu}</b><strong>${conv}%</strong></div>`;
   }).join('');
-  const conv=T?Math.round((V+VD)*100/T):0;
+  const conv=T?Math.round((V+VD+W)*100/T):0;
   const ranking=Object.values(vend).sort((a,b)=>b.v-a.v||b.at-a.at).slice(0,7);
   const medals=['1º','2º','3º'];
   const rankhtml=ranking.length?ranking.map((r,i)=>`<div class="dh-rank ${i<3?'top'+(i+1):''}"><span class="dh-pos">${medals[i]||i+1+'º'}</span><strong>${r.nome}</strong><span>${r.loja}</span><b>${r.at}</b><b>${r.v}</b></div>`).join(''):'<div class="dh-empty">Nenhum atendimento registrado hoje.</div>';
@@ -274,12 +275,11 @@ function labelPeriodo(valor) {
 }
 
 function renderComparativo(periodoA, periodoB, valA, valB) {
-  periodoA = periodoA.filter(a=>a.resultado!=='whatsapp'); periodoB = periodoB.filter(a=>a.resultado!=='whatsapp');
-  document.getElementById('analise-comparativo').style.display = 'block';
+    document.getElementById('analise-comparativo').style.display = 'block';
 
   const totalA = periodoA.length, totalB = periodoB.length;
-  const vendasA = periodoA.filter(a=>a.resultado==='venda'||a.resultado==='vendao').length;
-  const vendasB = periodoB.filter(a=>a.resultado==='venda'||a.resultado==='vendao').length;
+  const vendasA = periodoA.filter(a=>a.resultado==='venda'||a.resultado==='vendao'||a.resultado==='whatsapp').length;
+  const vendasB = periodoB.filter(a=>a.resultado==='venda'||a.resultado==='vendao'||a.resultado==='whatsapp').length;
   const convA = totalA>0?Math.round((vendasA/totalA)*100):0;
   const convB = totalB>0?Math.round((vendasB/totalB)*100):0;
   const saiuA = periodoA.filter(a=>a.resultado==='saiu').length;
@@ -313,7 +313,6 @@ function renderComparativo(periodoA, periodoB, valA, valB) {
 }
 
 function renderAnaliseMensal(atendimentos, selMes) {
-  atendimentos = atendimentos.filter(a=>a.resultado!=='whatsapp');
   document.getElementById('analise-loading').style.display = 'none';
   document.getElementById('analise-conteudo').style.display = 'block';
 
@@ -321,7 +320,8 @@ function renderAnaliseMensal(atendimentos, selMes) {
   const total = atendimentos.length;
   const vendas = atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes = atendimentos.filter(a=>a.resultado==='vendao').length;
-  const conv = total>0 ? Math.round(((vendas+vendoes)/total)*100) : 0;
+  const wppAm = atendimentos.filter(a=>a.resultado==='whatsapp').length;
+  const conv = total>0 ? Math.round(((vendas+vendoes+wppAm)/total)*100) : 0;
 
   document.getElementById('am-total').textContent = total;
   document.getElementById('am-saiu').textContent = saiu.length;

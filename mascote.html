@@ -276,13 +276,13 @@ window.confirmar = async function(){
 
 // ══ REGISTROS ══
 function renderRegistros(){
-  const total=atendimentos.filter(a=>a.resultado!=='whatsapp').length;
+  const total=atendimentos.length;
   const vendas=atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes=atendimentos.filter(a=>a.resultado==='vendao').length;
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes)/total)*100):0;
+  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
   document.getElementById('cnt-total').textContent=total;
   document.getElementById('cnt-venda').textContent=vendas;
   document.getElementById('cnt-vendao').textContent=vendoes;
@@ -316,12 +316,12 @@ window.abrirModalFechar = function(){
   const agora=new Date();
   const ds=agora.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});
   document.getElementById('modal-data-hora').textContent=ds+' · '+hora();
-  const total=atendimentos.filter(a=>a.resultado!=='whatsapp').length,vendas=atendimentos.filter(a=>a.resultado==='venda').length;
+  const total=atendimentos.length,vendas=atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes=atendimentos.filter(a=>a.resultado==='vendao').length;
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes)/total)*100):0;
+  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
   document.getElementById('modal-resumo').innerHTML=`
     <div class="modal-item"><div class="modal-num" style="color:var(--am)">${total}</div><div class="modal-lbl">Total</div></div>
     <div class="modal-item"><div class="modal-num" style="color:var(--vd)">${vendas}</div><div class="modal-lbl">Vendas</div></div>
@@ -336,8 +336,8 @@ window.abrirModalFechar = function(){
   atendimentos.forEach(a => {
     if(!porVendedora[a.vendedora]) porVendedora[a.vendedora] = {venda:0,vendao:0,troca:0,saiu:0,total:0,wpp:0};
     const v = porVendedora[a.vendedora];
-    if(a.resultado==='whatsapp'){v.wpp++;return;}
     v.total++;
+    if(a.resultado==='whatsapp'){v.wpp++;return;}
     if(a.resultado==='venda') v.venda++;
     else if(a.resultado==='vendao') v.vendao++;
     else if(a.resultado==='troca_s'||a.resultado==='troca_c') v.troca++;
@@ -374,12 +374,12 @@ window.gerarPDF = function(){
   const doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
   const agora=new Date();
   const ds=agora.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'}),hs=hora();
-  const total=atendimentos.filter(a=>a.resultado!=='whatsapp').length,vendas=atendimentos.filter(a=>a.resultado==='venda').length;
+  const total=atendimentos.length,vendas=atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes=atendimentos.filter(a=>a.resultado==='vendao').length;
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes)/total)*100):0;
+  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
   doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');
   doc.setFillColor(245,200,0);doc.rect(0,0,210,22,'F');
   doc.setTextColor(10,10,10);doc.setFontSize(18);doc.setFont('helvetica','bold');doc.text('LIVE!',14,14);
@@ -402,13 +402,13 @@ window.gerarPDF = function(){
 window.enviarWpp = function(idx){
   const agora=new Date();
   const ds=agora.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'long'});
-  const total=atendimentos.filter(a=>a.resultado!=='whatsapp').length;
+  const total=atendimentos.length;
   const vendas=atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes=atendimentos.filter(a=>a.resultado==='vendao').length;
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes)/total)*100):0;
+  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
 
   let texto=`📊 *LIVE! ${LOJA_NOME}*\n📅 ${ds} · ⏰ ${hora()}\n\n`;
   texto+=`Vendas: *${vendas}* | Vendões: *${vendoes}*\n`;
@@ -420,8 +420,8 @@ window.enviarWpp = function(idx){
   atendimentos.forEach(a=>{
     if(!porVend[a.vendedora])porVend[a.vendedora]={venda:0,vendao:0,troca:0,saiu:0,total:0,wpp:0,wppValor:0,motivos:{},lista:[]};
     const v=porVend[a.vendedora];
-    if(a.resultado==='whatsapp'){v.wpp++;v.wppValor+=Number(a.valorWhatsapp)||0;v.lista.push({hora:a.hora,tipo:'📱 Venda WhatsApp R$'+Number(a.valorWhatsapp).toFixed(2)});return;}
     v.total++;
+    if(a.resultado==='whatsapp'){v.wpp++;v.wppValor+=Number(a.valorWhatsapp)||0;v.lista.push({hora:a.hora,tipo:'📱 Venda WhatsApp R$'+Number(a.valorWhatsapp).toFixed(2)});return;}
     if(a.resultado==='venda'){v.venda++;v.lista.push({hora:a.hora,tipo:'Venda'});}
     else if(a.resultado==='vendao'){v.vendao++;v.lista.push({hora:a.hora,tipo:'Vendão'});}
     else if(a.resultado==='troca_s'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca sem diferença'});}
