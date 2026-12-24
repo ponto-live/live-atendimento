@@ -40,6 +40,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     new Date().toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'short'});
   await iniciarDia();
   agendarMeiaNoite();
+  setInterval(()=>{ if(fila.some(v=>v.status==='atendendo'&&v.inicio)) renderFila(); }, 30000);
 });
 
 async function iniciarDia() {
@@ -61,7 +62,7 @@ async function iniciarDia() {
   } else if (ultimoDia && ultimoDia !== hoje) {
     // Novo dia! Move todas pra casa
     const filaAtual = Object.values(snapFila.val());
-    const filaReset = filaAtual.map(v => ({...v, status: 'casa'}));
+    const filaReset = filaAtual.map(v => ({...v, status: 'casa', inicio: null}));
     await set(filaRef, filaReset);
   }
 
@@ -96,7 +97,7 @@ function agendarMeiaNoite() {
 
   setTimeout(async () => {
     // Move todas pra casa automaticamente
-    const filaReset = fila.map(v => ({...v, status: 'casa'}));
+    const filaReset = fila.map(v => ({...v, status: 'casa', inicio: null}));
     await set(filaRef, filaReset);
 
     // Atualiza header com novo dia
@@ -128,6 +129,12 @@ window.trocarTab = function(t) {
   document.getElementById('aba-registro').style.display=t==='registro'?'block':'none';
 }
 
+
+// ══ TEMPO DE ATENDIMENTO ══
+const LIMITE_MIN = 60; // atendimentos acima disso (esqueceu de registrar) não entram na média
+function fmtMin(m){ if(m==null||isNaN(m)) return '—'; m=Number(m); if(m<1) return '<1 min'; const r=Math.round(m); if(r<60) return r+' min'; return Math.floor(r/60)+'h'+String(r%60).padStart(2,'0'); }
+function tempoMedio(lista){ const t=lista.filter(a=>a.duracaoMin!=null&&a.resultado!=='whatsapp'&&Number(a.duracaoMin)<=LIMITE_MIN).map(a=>Number(a.duracaoMin)); return t.length? t.reduce((s,x)=>s+x,0)/t.length : null; }
+
 // ══ FILA ══
 function renderFila() {
   const el = document.getElementById('fila-grid');
@@ -153,7 +160,7 @@ function renderFila() {
     let bc='pos-badge ', bt='';
     if(alm){bc+='almoco';bt='🍽️';}else if(casa){bc+='casa';bt='🏠';}else if(atend){bc+='atendendo';bt='●';}else if(isVez){bc+='vez';bt='★';}else{bc+='normal';bt=String(fila.slice(0,i).filter(x=>x.status==='aguarda').length+1);}
     let st='', sc='';
-    if(alm){st='No almoço';sc='s-almoco';}else if(casa){st='Em casa';sc='s-casa';}else if(atend){st=v.preferencia?'Em atendimento 💜 preferência':'Em atendimento';sc='s-atende';}else if(isVez){st='Na vez ⭐';sc='s-vez';}
+    if(alm){st='No almoço';sc='s-almoco';}else if(casa){st='Em casa';sc='s-casa';}else if(atend){st=(v.preferencia?'Em atendimento 💜 preferência':'Em atendimento')+(v.inicio?' · ⏱️ '+fmtMin((Date.now()-v.inicio)/60000):'');sc='s-atende';}else if(isVez){st='Na vez ⭐';sc='s-vez';}
     else{st=(fila.slice(0,i).filter(x=>x.status==='aguarda').length+1)+'ª na fila';sc='s-aguarda';}
     let ac='';
     if(casa){
@@ -171,9 +178,9 @@ function renderFila() {
   }).join('');
 }
 
-window.iniciarAtendimento = async function(i){ fila[i].status='atendendo'; await salvarFila(); }
-window.irAlmoco = async function(i){ fila[i].status='almoco'; await salvarFila(); }
-window.irCasa   = async function(i){ fila[i].status='casa';   await salvarFila(); }
+window.iniciarAtendimento = async function(i){ fila[i].status='atendendo'; fila[i].inicio=Date.now(); await salvarFila(); }
+window.irAlmoco = async function(i){ fila[i].status='almoco'; delete fila[i].inicio; await salvarFila(); }
+window.irCasa   = async function(i){ fila[i].status='casa';   delete fila[i].inicio; await salvarFila(); }
 window.voltarAlmoco = async function(i){ const v=fila.splice(i,1)[0]; v.status='aguarda'; fila.push(v); await salvarFila(); }
 window.voltarCasa   = async function(i){ const v=fila.splice(i,1)[0]; v.status='aguarda'; fila.push(v); await salvarFila(); }
 
@@ -275,8 +282,11 @@ window.confirmar = async function(){
   if(resSel==='troca_c'){diferenca=parseFloat(document.getElementById('input-diferenca').value);}
   let valorVendao=null;
   if(resSel==='vendao'){valorVendao=parseFloat(document.getElementById('input-valor-vendao').value);}
-  atendimentos.push({id:Date.now(),resultado:resSel,motivo:motivo||null,categoria:categoria||null,diferenca:diferenca||null,valorVendao:valorVendao||null,vendedora:nome,hora:hora()});
-  const v=fila.splice(i,1)[0]; v.status='aguarda'; delete v.preferencia; fila.push(v);
+  const ini=fila[i].inicio||null;
+  const duracaoMin=ini?Math.round((Date.now()-ini)/6000)/10:null;
+  const horaInicio=ini?new Date(ini).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):null;
+  atendimentos.push({id:Date.now(),horaInicio,duracaoMin,resultado:resSel,motivo:motivo||null,categoria:categoria||null,diferenca:diferenca||null,valorVendao:valorVendao||null,vendedora:nome,hora:hora()});
+  const v=fila.splice(i,1)[0]; v.status='aguarda'; delete v.preferencia; delete v.inicio; fila.push(v);
   await salvarFila();
   await salvarAtend();
   fecharModalReg();
@@ -300,6 +310,7 @@ function renderRegistros(){
   document.getElementById('cnt-saiu').textContent=saiu;
   document.getElementById('pct-conv').textContent=total>0?conv+'%':'—';
   document.getElementById('bar-conv').style.width=conv+'%';
+  document.getElementById('tempo-medio').textContent=fmtMin(tempoMedio(atendimentos));
   const lista=document.getElementById('hist-lista');
   if(!atendimentos.length){lista.innerHTML='<div class="empty-state"><div class="big">📋</div>Nenhum atendimento ainda.</div>';return;}
   const em={venda:'✅',vendao:'🏆',troca_s:'🔄',troca_c:'💳',saiu:'❌',whatsapp:'📱'};
@@ -309,7 +320,7 @@ function renderRegistros(){
       <div class="hist-left"><div class="hist-em">${em[a.resultado]}</div>
         <div><div class="hist-resultado ${a.resultado}">${rm[a.resultado]}${a.diferenca!=null?' · R$'+Number(a.diferenca).toFixed(2):''}${a.valorVendao!=null?' · R$'+Number(a.valorVendao).toFixed(2):''}${a.valorWhatsapp!=null?' · R$'+Number(a.valorWhatsapp).toFixed(2):''}</div>
         <div class="hist-detalhe">${a.motivo||'—'}</div></div></div>
-      <div class="hist-right"><span class="hist-vend">${a.vendedora}</span><span class="hist-hora">${a.hora}</span>
+      <div class="hist-right"><span class="hist-vend">${a.vendedora}</span><span class="hist-hora">${a.hora}${a.duracaoMin!=null?' · ⏱️ '+fmtMin(a.duracaoMin):''}</span>
         <button class="btn-del" onclick="excluir(${a.id})">×</button></div>
     </div>`).join('');
 }
@@ -404,7 +415,7 @@ window.gerarPDF = function(){
   let y=88;atendimentos.forEach((a,i)=>{if(y>272){doc.addPage();y=20;doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');}if(i%2===0){doc.setFillColor(20,20,20);doc.rect(11,y-3,188,7,'F');}doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(a.hora,14,y);doc.text(a.vendedora,34,y);doc.setTextColor(...cm[a.resultado]);doc.text(rm[a.resultado],75,y);doc.setTextColor(165,165,165);let det=a.motivo||'';if(a.diferenca!=null)det='R$'+Number(a.diferenca).toFixed(2);if(a.valorVendao!=null)det='R$'+Number(a.valorVendao).toFixed(2);if(a.valorWhatsapp!=null)det='R$'+Number(a.valorWhatsapp).toFixed(2);if(det.length>42)det=det.substring(0,39)+'...';doc.text(det,125,y);y+=7;});
   const mots={};atendimentos.filter(a=>a.resultado==='saiu').forEach(a=>{if(a.motivo)mots[a.motivo]=(mots[a.motivo]||0)+1;});const mo=Object.entries(mots).sort((a,b)=>b[1]-a[1]);if(mo.length){y+=6;doc.setTextColor(120,120,120);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('MOTIVOS DE NÃO-VENDA',11,y);y+=7;mo.forEach(([m,n])=>{doc.setFillColor(26,26,26);doc.rect(11,y-3,188,7,'F');doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(m,15,y);doc.setTextColor(249,115,22);doc.setFont('helvetica','bold');doc.text(n+'x',196,y,{align:'right'});y+=7;});}
   doc.setFillColor(245,200,0);doc.rect(0,287,210,10,'F');doc.setTextColor(10,10,10);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('LIVE! '+LOJA_NOME+' · '+ds+' · '+hs,105,293,{align:'center'});
-  const pdfBlob=doc.output('blob');const blobUrl=URL.createObjectURL(pdfBlob);const link=document.createElement('a');link.href=blobUrl;link.download='LIVE_Atendimento_'+Azevedo+'_'+dataHoje()+'.pdf';link.target='_blank';document.body.appendChild(link);link.click();setTimeout(()=>{document.body.removeChild(link);URL.revokeObjectURL(blobUrl);},1000);
+  const pdfBlob=doc.output('blob');const blobUrl=URL.createObjectURL(pdfBlob);const link=document.createElement('a');link.href=blobUrl;link.download='LIVE_Atendimento_'+LOJA_ID+'_'+dataHoje()+'.pdf';link.target='_blank';document.body.appendChild(link);link.click();setTimeout(()=>{document.body.removeChild(link);URL.revokeObjectURL(blobUrl);},1000);
 }
 
 // ══ WHATSAPP ══
@@ -424,6 +435,7 @@ window.enviarWpp = function(idx){
   texto+=`📱 WhatsApp: *${wppQtd}* (R$ ${wppValor.toFixed(2)})\n`;
   texto+=`Trocas: *${trocas}* | Sem venda: *${saiu}*\n`;
   texto+=`Conversão: *${conv}%* | Total: *${total} atend.*\n`;
+  { const tm=tempoMedio(atendimentos); if(tm!=null) texto+=`⏱️ Tempo médio: *${fmtMin(tm)}*\n`; }
 
   const porVend={};
   atendimentos.forEach(a=>{
@@ -432,7 +444,7 @@ window.enviarWpp = function(idx){
     v.total++;
     if(a.resultado==='whatsapp'){v.wpp++;v.wppValor+=Number(a.valorWhatsapp)||0;v.lista.push({hora:a.hora,tipo:'📱 Venda WhatsApp R$'+Number(a.valorWhatsapp).toFixed(2)});return;}
     if(a.resultado==='venda'){v.venda++;v.lista.push({hora:a.hora,tipo:'Venda'});}
-    else if(a.resultado==='vendao'){v.vendao++;v.lista.push({hora:a.hora,tipo:'Vendão'});}
+    else if(a.resultado==='vendao'){v.vendao++;v.lista.push({hora:a.hora,tipo:'Vendão'+(a.valorVendao?' R$'+Number(a.valorVendao).toFixed(2):'')});}
     else if(a.resultado==='troca_s'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca sem diferença'});}
     else if(a.resultado==='troca_c'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca com diferença'+(a.diferenca?' R$'+Number(a.diferenca).toFixed(2):'')});}
     else if(a.resultado==='saiu'){
@@ -451,7 +463,7 @@ window.enviarWpp = function(idx){
   if(vends.length){
     texto+=`\n-------------------\n👤 *POR VENDEDORA*\n-------------------\n`;
     vends.forEach(([nome,v])=>{
-      texto+=`\n*${nome}*\n`;
+      { const tmv=tempoMedio(atendimentos.filter(a=>a.vendedora===nome)); texto+=`\n*${nome}*${tmv!=null?' · ⏱️ '+fmtMin(tmv):''}\n`; }
       texto+=`Vendas: ${v.venda} | Vendões: ${v.vendao} | Trocas: ${v.troca} | Sem venda: ${v.saiu} | Total: ${v.total}${v.wpp?` | WhatsApp: ${v.wpp} (R$ ${v.wppValor.toFixed(2)})`:''}\n`;
       // Lista por horário
       const listaOrdenada = v.lista.sort((a,b)=>a.hora>b.hora?1:-1);
@@ -489,6 +501,7 @@ window.confirmarPref = async function(idxEscolhida) {
   // Marca a vendedora escolhida como atendendo por preferência
   fila[idxEscolhida].status = 'atendendo';
   fila[idxEscolhida].preferencia = true;
+  if (!fila[idxEscolhida].inicio) fila[idxEscolhida].inicio = Date.now();
   await salvarFila();
   document.getElementById('modal-pref').classList.remove('show');
   mostrarToast('💜 Atendimento por preferência iniciado!');
@@ -666,6 +679,7 @@ main{padding:20px;max-width:860px;margin:0 auto}
     <div class="conv-bar-wrap">
       <div><div class="conv-label">Conversão do dia</div><div class="conv-pct" id="pct-conv">—</div></div>
       <div style="flex:1"><div class="bar-out"><div class="bar-in" id="bar-conv" style="width:0%"></div></div></div>
+      <div style="text-align:right"><div class="conv-label">⏱️ Tempo médio</div><div class="conv-pct" id="tempo-medio" style="font-size:18px;color:var(--az)">—</div></div>
     </div>
     <div class="fechar-card">
       <div class="fechar-txt"><strong>Encerrando o dia?</strong><br>Gere o relatório e envie pelo WhatsApp.</div>

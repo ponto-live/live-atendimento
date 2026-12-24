@@ -58,6 +58,8 @@ function iniciarListeners() {
   });
 }
 
+setInterval(()=>{ try{ if(LOJAS.every(l=>dadosLojas[l.id])) renderTudo(); }catch(e){} }, 30000);
+
 function agendarMeiaNoitePainel() {
   const agora = new Date();
   const meiaNoite = new Date(agora);
@@ -78,6 +80,12 @@ function agendarMeiaNoitePainel() {
     agendarMeiaNoitePainel();
   }, msAte);
 }
+
+
+// ══ TEMPO DE ATENDIMENTO ══
+const LIMITE_MIN = 60; // atendimentos acima disso (esqueceu de registrar) não entram na média
+function fmtMin(m){ if(m==null||isNaN(m)) return '—'; m=Number(m); if(m<1) return '<1 min'; const r=Math.round(m); if(r<60) return r+' min'; return Math.floor(r/60)+'h'+String(r%60).padStart(2,'0'); }
+function tempoMedio(lista){ const t=lista.filter(a=>a.duracaoMin!=null&&a.resultado!=='whatsapp'&&Number(a.duracaoMin)<=LIMITE_MIN).map(a=>Number(a.duracaoMin)); return t.length? t.reduce((s,x)=>s+x,0)/t.length : null; }
 
 function renderTudo() {
   let gTotal=0, gVendas=0, gVendoes=0, gTrocas=0, gSaiu=0, gWpp=0;
@@ -111,13 +119,13 @@ function renderTudo() {
     const saiu   = atend.filter(a=>a.resultado==='saiu').length;
     const conv   = total>0?Math.round(((vendas+vendoes+wppL)/total)*100):0;
     const naVez  = fila.find(v=>v.status==='aguarda');
-    const atendendo = fila.filter(v=>v.status==='atendendo').map(v=>v.nome);
+    const atendendo = fila.filter(v=>v.status==='atendendo').map(v=>v.nome+(v.inicio?' ('+fmtMin((Date.now()-v.inicio)/60000)+')':''));
     const almoco    = fila.filter(v=>v.status==='almoco').map(v=>v.nome);
     const casa      = fila.filter(v=>v.status==='casa').map(v=>v.nome);
     return `
     <div class="loja-card">
       <div class="loja-header">
-        <div><div class="loja-nome">${l.nome}</div><div class="loja-conv">${total>0?conv+'% conversão':'Sem registros ainda'}</div></div>
+        <div><div class="loja-nome">${l.nome}</div><div class="loja-conv">${total>0?conv+'% conversão':'Sem registros ainda'}${tempoMedio(atend)!=null?' · ⏱️ '+fmtMin(tempoMedio(atend))+' por atend.':''}</div></div>
         <a href="${l.link}" class="btn-acessar">Abrir →</a>
       </div>
       <div class="loja-nums">
@@ -138,6 +146,29 @@ function renderTudo() {
     </div>`;
   }).join('');
   renderCardsHoje();
+}
+
+function tempoHojeHtml(){
+  const linhas=[];
+  LOJAS.forEach(l=>{
+    const a=(dadosLojas[l.id]?.atend)||[];
+    [...new Set(a.map(x=>x.vendedora).filter(Boolean))].forEach(n=>{
+      const ok=a.filter(x=>x.vendedora===n&&x.duracaoMin!=null&&x.resultado!=='whatsapp'&&Number(x.duracaoMin)<=LIMITE_MIN);
+      if(!ok.length) return;
+      linhas.push({n,loja:l.nome,tm:tempoMedio(ok),tot:ok.reduce((s,x)=>s+Number(x.duracaoMin),0),qtd:ok.length,
+        tmVenda:tempoMedio(ok.filter(x=>x.resultado==='venda'||x.resultado==='vendao')),tmSem:tempoMedio(ok.filter(x=>x.resultado==='saiu'))});
+    });
+  });
+  if(!linhas.length) return `<section class="dh-card" style="margin-top:16px"><h2>⏱️ TEMPO DE ATENDIMENTO (HOJE)</h2><div class="dh-empty">Ainda sem atendimentos com tempo registrado hoje.</div></section>`;
+  linhas.sort((a,b)=>b.tm-a.tm);
+  const th='style="text-align:left;padding:6px 8px;font-size:10px;color:#888;text-transform:uppercase"';
+  const td='style="padding:6px 8px;font-size:12px;border-top:1px solid #222"';
+  return `<section class="dh-card" style="margin-top:16px"><h2>⏱️ TEMPO DE ATENDIMENTO (HOJE)</h2>
+  <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+  <tr><th ${th}>Vendedora</th><th ${th}>Loja</th><th ${th}>Médio</th><th ${th}>Venda</th><th ${th}>Sem venda</th><th ${th}>Total atendendo</th><th ${th}>Atend.</th></tr>
+  ${linhas.map(r=>`<tr><td ${td}><strong>${r.n}</strong></td><td ${td}>${r.loja}</td><td style="padding:6px 8px;font-size:12px;border-top:1px solid #222;color:#3B82F6;font-weight:800">${fmtMin(r.tm)}</td><td ${td}>${fmtMin(r.tmVenda)}</td><td ${td}>${fmtMin(r.tmSem)}</td><td ${td}>${fmtMin(r.tot)}</td><td ${td}>${r.qtd}</td></tr>`).join('')}
+  </table></div>
+  <div style="font-size:10px;color:#666;margin-top:8px">Conta do "Em atendimento" até o "Registrar". Atendimentos acima de ${LIMITE_MIN} min e vendas WhatsApp não entram.</div></section>`;
 }
 
 function renderCardsHoje(){
@@ -174,7 +205,7 @@ function renderCardsHoje(){
   </div><div class="dh-grid dh-bottom">
     <section class="dh-card dh-ranking"><h2>🏆 RANKING DE VENDEDORAS (HOJE)</h2><div class="dh-rtable"><div class="dh-rhead"><span>#</span><span>Vendedora</span><span>Loja</span><span>Atend.</span><span>Vendas</span></div>${rankhtml}</div></section>
     <section class="dh-card dh-evo"><h2>📈 EVOLUÇÃO DO DIA</h2><div class="dh-chart"><div class="dh-bars">${barhtml}</div></div></section>
-  </div>`;
+  </div>${tempoHojeHtml()}`;
 }
 
 // ══════════════════ ANÁLISE MENSAL ══════════════════
@@ -872,11 +903,12 @@ function renderRanking(atend) {
     if (!porVend[nome]) porVend[nome] = {
       vendas: 0, vendoes: 0, wppQtd: 0, wppMaior: 0,
       trocas: 0, trocasC: 0, trocaCMaior: 0,
-      vendaoMaior: 0, saiu: 0, total: 0
+      vendaoMaior: 0, saiu: 0, total: 0, tempos: []
     };
     const v = porVend[nome];
     v.total++;
     const res = a.resultado;
+    if (a.duracaoMin!=null && res!=='whatsapp' && Number(a.duracaoMin)<=LIMITE_MIN) v.tempos.push(Number(a.duracaoMin));
     if (res === 'venda')     { v.vendas++; }
     else if (res === 'vendao')   { v.vendoes++; const val = parseFloat(a.valorVendao)||0; if (val > v.vendaoMaior) v.vendaoMaior = val; }
     else if (res === 'whatsapp') { v.wppQtd++; const val = parseFloat(a.valorWhatsapp)||0; if (val > v.wppMaior) v.wppMaior = val; }
@@ -933,6 +965,10 @@ function renderRanking(atend) {
   document.getElementById('rank-maior-troca-c').innerHTML = buildList(
     [...entries].sort((a,b)=>b[1].trocaCMaior-a[1].trocaCMaior).filter(([,v])=>v.trocaCMaior>0),
     v => 'R$'+v.trocaCMaior.toFixed(2), null
+  );
+  document.getElementById('rank-tempo').innerHTML = buildList(
+    entries.filter(([,v])=>v.tempos.length>0).map(([n,v])=>[n,{...v,tm:v.tempos.reduce((s,x)=>s+x,0)/v.tempos.length}]).sort((a,b)=>b[1].tm-a[1].tm),
+    v => fmtMin(v.tm), v => `${v.tempos.length} atend c/ tempo`
   );
   document.getElementById('rank-saiu').innerHTML = buildList(
     [...entries].sort((a,b)=>b[1].saiu-a[1].saiu).filter(([,v])=>v.saiu>0),
@@ -1367,6 +1403,10 @@ main{padding:24px;max-width:1100px;margin:0 auto}
         <div class="ranking-bloco">
           <div class="ranking-titulo" style="color:var(--vm)">❌ Mais Sem Venda</div>
           <div id="rank-saiu"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:var(--az)">⏱️ Tempo Médio de Atendimento</div>
+          <div id="rank-tempo"></div>
         </div>
       </div>
     </div>
