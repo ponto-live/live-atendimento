@@ -33,6 +33,7 @@ const VENDEDORAS_INICIAIS = ["Tainã", "Karen", "Dayana", "Ana Lis", "Thainan"];
 // ══ ESTADO ══
 let fila = [], atendimentos = [], vReg = null, resSel = null, motSel = null, prefSolicitante = null;
 let filaRef, atendRef;
+let vRegNome = null, vRegCli = null;
 
 // ══ INIT ══
 window.addEventListener('DOMContentLoaded', async () => {
@@ -40,7 +41,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     new Date().toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'short'});
   await iniciarDia();
   agendarMeiaNoite();
-  setInterval(()=>{ if(fila.some(v=>v.status==='atendendo'&&v.inicio)) renderFila(); }, 30000);
+  setInterval(()=>{ if(fila.some(v=>(v.status==='atendendo'&&v.inicio)||v.vezDesde)) renderFila(); }, 30000);
 });
 
 async function iniciarDia() {
@@ -62,7 +63,7 @@ async function iniciarDia() {
   } else if (ultimoDia && ultimoDia !== hoje) {
     // Novo dia! Move todas pra casa
     const filaAtual = Object.values(snapFila.val());
-    const filaReset = filaAtual.map(v => ({...v, status: 'casa', inicio: null}));
+    const filaReset = filaAtual.map(v => ({...v, status: 'casa', inicio: null, clientes: null, vezDesde: null, preferencia: null}));
     await set(filaRef, filaReset);
   }
 
@@ -73,6 +74,13 @@ async function iniciarDia() {
     const ajustada = atual.filter(v => VENDEDORAS_INICIAIS.includes(v.nome));
     VENDEDORAS_INICIAIS.forEach(n => { if (!ajustada.some(v => v.nome === n)) ajustada.push({nome: n, status: 'casa'}); });
     if (ajustada.length !== atual.length || ajustada.some((v,i) => v.nome !== atual[i].nome)) await set(filaRef, ajustada);
+  }
+
+  // Se já tem alguém na vez sem relógio de espera, começa a contar agora
+  const snapVez = await get(filaRef);
+  if (snapVez.exists()) {
+    const fv = Object.values(snapVez.val()), vz = fv.find(v => v.status === 'aguarda');
+    if (vz && !vz.vezDesde) { marcarVez(fv); await set(filaRef, fv); }
   }
 
   // Salva o dia atual como último dia
@@ -97,7 +105,7 @@ function agendarMeiaNoite() {
 
   setTimeout(async () => {
     // Move todas pra casa automaticamente
-    const filaReset = fila.map(v => ({...v, status: 'casa', inicio: null}));
+    const filaReset = fila.map(v => ({...v, status: 'casa', inicio: null, clientes: null, vezDesde: null, preferencia: null}));
     await set(filaRef, filaReset);
 
     // Atualiza header com novo dia
@@ -115,7 +123,38 @@ function agendarMeiaNoite() {
 function dataHoje() { return new Date().toLocaleDateString('pt-BR').replace(/\//g,'-'); }
 function hora() { return new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}); }
 
-async function salvarFila() { await set(filaRef, fila); }
+// ══ VÁRIOS CLIENTES E TEMPO NA VEZ ══
+const MAX_CLIENTES = 3;
+// Clientes abertos da vendedora (aceita também a fila salva pela versão antiga)
+function clientesDe(v){
+  if(!v || v.status!=='atendendo') return [];
+  if(v.clientes){ const c=Object.values(v.clientes); if(c.length) return c; }
+  return [{id:'antigo', num:1, inicio:v.inicio||null, tipo:v.preferencia?'pref':'normal'}];
+}
+// O relógio de espera só roda para quem está na vez
+function marcarVez(f){
+  const vez=f.findIndex(v=>v.status==='aguarda');
+  f.forEach((v,i)=>{
+    if(i===vez){ if(!v.vezDesde) v.vezDesde=Date.now(); } else delete v.vezDesde;
+    if(v.status!=='atendendo') delete v.clientes;
+  });
+}
+function nomeCliente(c){ return (c.tipo==='pref'?'💜 ':c.tipo==='segundo'?'➕ ':'')+'Cliente '+(c.num||1); }
+// Abre mais um atendimento para a vendedora. Devolve false se já está no limite
+function abrirCliente(v, tipo){
+  const agora=Date.now(), lista=clientesDe(v);
+  if(lista.length>=MAX_CLIENTES){ alert(v.nome+' já está com '+MAX_CLIENTES+' clientes. Registre um antes de abrir outro.'); return false; }
+  const novo={id:agora, num:lista.reduce((m,c)=>Math.max(m,c.num||1),0)+1, inicio:agora, tipo};
+  if(tipo==='segundo') novo.colegaLivre=fila.some(x=>x.status==='aguarda');
+  if(v.status==='aguarda' && v.vezDesde){ novo.esperaMin=Math.round((agora-v.vezDesde)/6000)/10; novo.vezDesde=v.vezDesde; }
+  lista.push(novo);
+  if(lista.length>1) lista.forEach(c=>c.simultaneo=true);
+  v.status='atendendo'; v.clientes=lista;
+  v.inicio=lista[0].inicio||agora;
+  if(tipo==='pref') v.preferencia=true;
+  return true;
+}
+async function salvarFila() { marcarVez(fila); await set(filaRef, fila); }
 async function salvarAtend() {
   const obj = {};
   atendimentos.forEach((a,i) => obj[i] = a);
@@ -129,6 +168,24 @@ window.trocarTab = function(t) {
   document.getElementById('aba-registro').style.display=t==='registro'?'block':'none';
 }
 
+
+// ══ REGRAS DE VENDÃO E CONVERSÃO ══
+const VENDAO_MIN = 1000;
+const brl = n => 'R$ '+Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+// WhatsApp e troca com diferença a partir de R$ 1.000 também são vendão
+function vendaoExtra(a){ return (a.resultado==='whatsapp'&&Number(a.valorWhatsapp)>=VENDAO_MIN)||(a.resultado==='troca_c'&&Number(a.diferenca)>=VENDAO_MIN); }
+function valorDoVendao(a){ return a.resultado==='vendao'?Number(a.valorVendao)||0:a.resultado==='whatsapp'?Number(a.valorWhatsapp):Number(a.diferenca); }
+// Troca com diferença conta como venda na conversão; troca sem diferença, não
+function converteu(a){ return ['venda','vendao','whatsapp'].includes(a.resultado)||(a.resultado==='troca_c'&&Number(a.diferenca)>0); }
+function taxaConv(l){ return l.length?Math.round(l.filter(converteu).length/l.length*100):0; }
+function resumoVT(l){
+  const loja=l.filter(a=>a.resultado==='vendao').length, wpp=l.filter(a=>a.resultado==='whatsapp'&&vendaoExtra(a)).length, tr=l.filter(a=>a.resultado==='troca_c'&&vendaoExtra(a)).length;
+  const trocas=l.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length, dif=l.filter(a=>a.resultado==='troca_c'&&Number(a.diferenca)>0), valor=dif.reduce((s,a)=>s+Number(a.diferenca),0);
+  const partes=[]; if(loja) partes.push(loja+' na loja'); if(wpp) partes.push(wpp+' no WhatsApp'); if(tr) partes.push(tr+' em troca');
+  return {loja,wpp,tr,extra:wpp+tr,tot:loja+wpp+tr,det:partes.join(' + '),trocas,revertidas:dif.length,valor,media:dif.length?valor/dif.length:null,maior:l.filter(a=>a.resultado==='vendao'||vendaoExtra(a)).reduce((m,a)=>Math.max(m,valorDoVendao(a)),0)};
+}
+function linhasVT(r){ const t=[]; if(r.extra) t.push('🏆 Total de vendões: '+r.tot+' ('+r.det+')'); if(r.trocas) t.push('💳 Trocas: '+brl(r.valor)+' de diferença ('+r.revertidas+' de '+r.trocas+' com diferença)'); return t; }
+const tr1 = n => n?' (🏆'+n+')':'';
 
 // ══ TEMPO DE ATENDIMENTO ══
 const LIMITE_MIN = 60; // atendimentos acima disso (esqueceu de registrar) não entram na média
@@ -155,12 +212,13 @@ function renderFila() {
   el.innerHTML = filaOrdenada.map((v) => {
     const i = v._idx;
     const isVez=i===vezIdx, atend=v.status==='atendendo', alm=v.status==='almoco', casa=v.status==='casa';
-    let cc='card-v';
+    const cls=clientesDe(v);
+    let cc='card-v'; if(cls.length>1) cc+=' multi';
     if(alm) cc+=' almoco'; else if(casa) cc+=' casa'; else if(atend) cc+=' atendendo'; else if(isVez) cc+=' vez';
     let bc='pos-badge ', bt='';
     if(alm){bc+='almoco';bt='🍽️';}else if(casa){bc+='casa';bt='🏠';}else if(atend){bc+='atendendo';bt='●';}else if(isVez){bc+='vez';bt='★';}else{bc+='normal';bt=String(fila.slice(0,i).filter(x=>x.status==='aguarda').length+1);}
     let st='', sc='';
-    if(alm){st='No almoço';sc='s-almoco';}else if(casa){st='Em casa';sc='s-casa';}else if(atend){st=(v.preferencia?'Em atendimento 💜 preferência':'Em atendimento')+(v.inicio?' · ⏱️ '+fmtMin((Date.now()-v.inicio)/60000):'');sc='s-atende';}else if(isVez){st='Na vez ⭐';sc='s-vez';}
+    if(alm){st='No almoço';sc='s-almoco';}else if(casa){st='Em casa';sc='s-casa';}else if(atend){st=cls.length>1?'Atendendo '+cls.length+' clientes':((cls[0].tipo==='pref'?'Em atendimento 💜 preferência':cls[0].tipo==='segundo'?'Em atendimento ➕ 2º atendimento':'Em atendimento')+(cls[0].inicio?' · ⏱️ '+fmtMin((Date.now()-cls[0].inicio)/60000):''));sc='s-atende';}else if(isVez){st='Na vez ⭐'+(v.vezDesde?' · ⏳ '+fmtMin((Date.now()-v.vezDesde)/60000):'');sc='s-vez';}
     else{st=(fila.slice(0,i).filter(x=>x.status==='aguarda').length+1)+'ª na fila';sc='s-aguarda';}
     let ac='';
     if(casa){
@@ -168,26 +226,51 @@ function renderFila() {
     }else if(alm){
       ac=`<button class="btn-a btn-volta" onclick="voltarAlmoco(${i})">✅ Voltei!</button><button class="btn-a btn-casa" onclick="irCasa(${i})">🏠 Casa</button>`;
     }else if(atend){
-      ac=`<button class="btn-a btn-reg" onclick="abrirModalReg(${i})">📝 Registrar</button><button class="btn-a btn-pref" onclick="abrirModalPref(${i})">💜 Preferência</button><button class="btn-a btn-wpp" onclick="abrirModalWpp(${i})">📱 WhatsApp</button><button class="btn-a btn-almoco" onclick="irAlmoco(${i})">🍽️ Almoço</button><button class="btn-a btn-casa" onclick="irCasa(${i})">🏠 Casa</button>`;
+      ac=(cls.length>1?'':`<button class="btn-a btn-reg" onclick="abrirModalReg(${i},'${cls[0].id}')">📝 Registrar</button>`)+`<button class="btn-a btn-pref" onclick="abrirModalPref(${i})">💜 Preferência</button>${cls.length<MAX_CLIENTES?`<button class="btn-a btn-seg" onclick="segundoAtendimento(${i})">➕ ${cls.length+1}º atendimento</button>`:''}<button class="btn-a btn-wpp" onclick="abrirModalWpp(${i})">📱 WhatsApp</button><button class="btn-a btn-almoco" onclick="irAlmoco(${i})">🍽️ Almoço</button><button class="btn-a btn-casa" onclick="irCasa(${i})">🏠 Casa</button>${cls.length>1?'':`<button class="btn-a btn-casa" title="Abri sem querer" onclick="cancelarCliente(${i},'${cls[0].id}')">✕</button>`}`;
     }else if(isVez){
       ac=`<button class="btn-a btn-atender" onclick="iniciarAtendimento(${i})">▶ Em atendimento</button><button class="btn-a btn-wpp" onclick="abrirModalWpp(${i})">📱 WhatsApp</button><button class="btn-a btn-almoco" onclick="irAlmoco(${i})">🍽️ Almoço</button><button class="btn-a btn-casa" onclick="irCasa(${i})">🏠 Casa</button>`;
     }else{
       ac=`<button class="btn-a btn-pref" onclick="abrirModalPref(${i})">💜 Preferência</button><button class="btn-a btn-wpp" onclick="abrirModalWpp(${i})">📱 WhatsApp</button><button class="btn-a btn-almoco" onclick="irAlmoco(${i})">🍽️ Almoço</button><button class="btn-a btn-casa" onclick="irCasa(${i})">🏠 Casa</button>`;
     }
-    return `<div class="${cc}"><div class="${bc}">${bt}</div><div style="flex:1;min-width:0"><div class="v-nome">${v.nome}</div><div class="v-status ${sc}">${st}</div></div><div class="card-acoes">${ac}</div></div>`;
+    const linhas=cls.length>1?`<div class="cli-lista">${cls.map(c=>`<div class="cli-linha"><span class="cli-nome">${nomeCliente(c)}</span><span class="cli-tempo">${c.inicio?'⏱️ '+fmtMin((Date.now()-c.inicio)/60000):''}</span><button class="btn-a btn-reg" onclick="abrirModalReg(${i},'${c.id}')">📝 Registrar</button><button class="btn-a btn-casa" title="Abri sem querer" onclick="cancelarCliente(${i},'${c.id}')">✕</button></div>`).join('')}</div>`:'';
+    return `<div class="${cc}"><div class="${bc}">${bt}</div><div style="flex:1;min-width:0"><div class="v-nome">${v.nome}</div><div class="v-status ${sc}">${st}</div></div><div class="card-acoes">${ac}</div>${linhas}</div>`;
   }).join('');
 }
 
-window.iniciarAtendimento = async function(i){ fila[i].status='atendendo'; fila[i].inicio=Date.now(); await salvarFila(); }
-window.irAlmoco = async function(i){ fila[i].status='almoco'; delete fila[i].inicio; await salvarFila(); }
-window.irCasa   = async function(i){ fila[i].status='casa';   delete fila[i].inicio; await salvarFila(); }
+window.iniciarAtendimento = async function(i){ if(abrirCliente(fila[i],'normal')) await salvarFila(); }
+window.segundoAtendimento = async function(i){
+  if(fila[i].status!=='atendendo') return;
+  if(!abrirCliente(fila[i],'segundo')) return;
+  const n=clientesDe(fila[i]).length;
+  await salvarFila();
+  mostrarToast('➕ '+n+'º atendimento iniciado!');
+}
+// Abriu sem querer: tira o cliente sem registrar. Se era o único, volta para o lugar dela na fila
+window.cancelarCliente = async function(i,cid){
+  const v=fila[i], lista=clientesDe(v), c=lista.find(x=>String(x.id)===String(cid));
+  if(!c || !confirm('Abriu sem querer? Este atendimento sai sem registrar.')) return;
+  const resto=lista.filter(x=>x!==c);
+  if(resto.length){ v.clientes=resto; v.inicio=resto[0].inicio||null; if(!resto.some(x=>x.tipo==='pref')) delete v.preferencia; }
+  else { v.status='aguarda'; delete v.inicio; delete v.preferencia; delete v.clientes; if(c.vezDesde) v.vezDesde=c.vezDesde; }
+  await salvarFila();
+}
+function temClienteAberto(v){
+  const n=clientesDe(v).length;
+  if(n) alert(v.nome+' ainda está com '+n+(n>1?' clientes abertos':' cliente aberto')+'. Registre antes de sair.');
+  return n>0;
+}
+window.irAlmoco = async function(i){ if(temClienteAberto(fila[i])) return; fila[i].status='almoco'; delete fila[i].inicio; await salvarFila(); }
+window.irCasa   = async function(i){ if(temClienteAberto(fila[i])) return; fila[i].status='casa';   delete fila[i].inicio; await salvarFila(); }
 window.voltarAlmoco = async function(i){ const v=fila.splice(i,1)[0]; v.status='aguarda'; fila.push(v); await salvarFila(); }
 window.voltarCasa   = async function(i){ const v=fila.splice(i,1)[0]; v.status='aguarda'; fila.push(v); await salvarFila(); }
 
 // ══ MODAL REGISTRO ══
-window.abrirModalReg = function(i) {
-  vReg=i; resSel=null; motSel=null;
-  document.getElementById('modal-reg-nome').textContent=fila[i].nome;
+window.abrirModalReg = function(i,cid) {
+  const cls=clientesDe(fila[i]), cli=cls.find(c=>String(c.id)===String(cid))||cls[0];
+  if(!cli) return;
+  vReg=i; vRegNome=fila[i].nome; vRegCli=cli.id; resSel=null; motSel=null;
+  document.getElementById('modal-reg-nome').textContent=fila[i].nome+(cls.length>1?' · '+nomeCliente(cli):'');
+  document.getElementById('btn-confirmar').textContent=cls.length>1?'Confirmar e seguir atendendo':'Confirmar e voltar para a fila';
   document.querySelectorAll('.btn-res').forEach(b=>b.className='btn-res');
   document.querySelectorAll('.btn-mot').forEach(b=>b.classList.remove('ativo'));
   document.getElementById('bloco-motivos').style.display='none';
@@ -267,12 +350,14 @@ window.atualizaBtn = function(){
       ok = document.getElementById('select-categoria').value !== '';
     }
   }
-  if(resSel==='troca_c'){ok=document.getElementById('input-diferenca').value.trim().length>0&&parseFloat(document.getElementById('input-diferenca').value)>=0;}
+  if(resSel==='troca_c'){ok=document.getElementById('input-diferenca').value.trim().length>0&&parseFloat(document.getElementById('input-diferenca').value)>0;}
   if(resSel==='vendao'){ok=document.getElementById('input-valor-vendao').value.trim().length>0&&parseFloat(document.getElementById('input-valor-vendao').value)>=1000;}
   document.getElementById('btn-confirmar').disabled=!ok;
 }
 window.confirmar = async function(){
-  const i=vReg, nome=fila[i].nome;
+  const i=fila.findIndex(v=>v.nome===vRegNome), nome=vRegNome;
+  const cls=i>=0?clientesDe(fila[i]):[], cli=cls.find(c=>String(c.id)===String(vRegCli));
+  if(!cli){ fecharModalReg(); alert('Este atendimento já foi registrado em outro aparelho.'); return; }
   let motivo=null, diferenca=null, categoria=null;
   if(resSel==='saiu'){
     motivo=(motSel==='Outro')?document.getElementById('input-outro').value.trim():motSel;
@@ -282,11 +367,19 @@ window.confirmar = async function(){
   if(resSel==='troca_c'){diferenca=parseFloat(document.getElementById('input-diferenca').value);}
   let valorVendao=null;
   if(resSel==='vendao'){valorVendao=parseFloat(document.getElementById('input-valor-vendao').value);}
-  const ini=fila[i].inicio||null;
+  const ini=cli.inicio||null;
   const duracaoMin=ini?Math.round((Date.now()-ini)/6000)/10:null;
   const horaInicio=ini?new Date(ini).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):null;
-  atendimentos.push({id:Date.now(),horaInicio,duracaoMin,resultado:resSel,motivo:motivo||null,categoria:categoria||null,diferenca:diferenca||null,valorVendao:valorVendao||null,vendedora:nome,hora:hora()});
-  const v=fila.splice(i,1)[0]; v.status='aguarda'; delete v.preferencia; delete v.inicio; fila.push(v);
+  atendimentos.push({id:Date.now(),horaInicio,duracaoMin,resultado:resSel,motivo:motivo||null,categoria:categoria||null,diferenca:diferenca||null,valorVendao:valorVendao||null,vendedora:nome,hora:hora(),tipoAtend:cli.tipo||'normal',simultaneo:!!cli.simultaneo,colegaLivre:cli.tipo==='segundo'?!!cli.colegaLivre:null,esperaMin:cli.esperaMin!=null?cli.esperaMin:null});
+  const resto=cls.filter(c=>c!==cli);
+  if(resto.length){
+    // Ainda tem cliente: continua atendendo
+    const v=fila[i]; v.clientes=resto; v.inicio=resto[0].inicio||null;
+    if(!resto.some(c=>c.tipo==='pref')) delete v.preferencia;
+  }else{
+    // Último cliente: vai para o fim da fila
+    const v=fila.splice(i,1)[0]; v.status='aguarda'; delete v.preferencia; delete v.inicio; delete v.clientes; fila.push(v);
+  }
   await salvarFila();
   await salvarAtend();
   fecharModalReg();
@@ -301,7 +394,7 @@ function renderRegistros(){
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
+  const conv=taxaConv(atendimentos);
   document.getElementById('cnt-total').textContent=total;
   document.getElementById('cnt-venda').textContent=vendas;
   document.getElementById('cnt-vendao').textContent=vendoes;
@@ -311,6 +404,7 @@ function renderRegistros(){
   document.getElementById('pct-conv').textContent=total>0?conv+'%':'—';
   document.getElementById('bar-conv').style.width=conv+'%';
   document.getElementById('tempo-medio').textContent=fmtMin(tempoMedio(atendimentos));
+  document.getElementById('linha-vt').innerHTML=linhasVT(resumoVT(atendimentos)).map(x=>`<div>${x}</div>`).join('');
   const lista=document.getElementById('hist-lista');
   if(!atendimentos.length){lista.innerHTML='<div class="empty-state"><div class="big">📋</div>Nenhum atendimento ainda.</div>';return;}
   const em={venda:'✅',vendao:'🏆',troca_s:'🔄',troca_c:'💳',saiu:'❌',whatsapp:'📱'};
@@ -318,9 +412,9 @@ function renderRegistros(){
   lista.innerHTML=[...atendimentos].reverse().map(a=>`
     <div class="hist-item">
       <div class="hist-left"><div class="hist-em">${em[a.resultado]}</div>
-        <div><div class="hist-resultado ${a.resultado}">${rm[a.resultado]}${a.diferenca!=null?' · R$'+Number(a.diferenca).toFixed(2):''}${a.valorVendao!=null?' · R$'+Number(a.valorVendao).toFixed(2):''}${a.valorWhatsapp!=null?' · R$'+Number(a.valorWhatsapp).toFixed(2):''}</div>
+        <div><div class="hist-resultado ${a.resultado}">${rm[a.resultado]}${vendaoExtra(a)?' 🏆':''}${a.diferenca!=null?' · R$'+Number(a.diferenca).toFixed(2):''}${a.valorVendao!=null?' · R$'+Number(a.valorVendao).toFixed(2):''}${a.valorWhatsapp!=null?' · R$'+Number(a.valorWhatsapp).toFixed(2):''}</div>
         <div class="hist-detalhe">${a.motivo||'—'}</div></div></div>
-      <div class="hist-right"><span class="hist-vend">${a.vendedora}</span><span class="hist-hora">${a.hora}${a.duracaoMin!=null?' · ⏱️ '+fmtMin(a.duracaoMin):''}</span>
+      <div class="hist-right"><span class="hist-vend">${a.tipoAtend==='pref'?'💜 ':a.tipoAtend==='segundo'?'➕ ':''}${a.vendedora}</span><span class="hist-hora">${a.hora}${a.duracaoMin!=null?' · ⏱️ '+fmtMin(a.duracaoMin):''}${a.esperaMin!=null?' · ⏳ '+fmtMin(a.esperaMin):''}</span>
         <button class="btn-del" onclick="excluir(${a.id})">×</button></div>
     </div>`).join('');
 }
@@ -341,7 +435,7 @@ window.abrirModalFechar = function(){
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
+  const conv=taxaConv(atendimentos);
   document.getElementById('modal-resumo').innerHTML=`
     <div class="modal-item"><div class="modal-num" style="color:var(--am)">${total}</div><div class="modal-lbl">Total</div></div>
     <div class="modal-item"><div class="modal-num" style="color:var(--vd)">${vendas}</div><div class="modal-lbl">Vendas</div></div>
@@ -365,20 +459,22 @@ window.abrirModalFechar = function(){
   });
   const vendedorasOrd = Object.entries(porVendedora).sort((a,b)=>b[1].total-a[1].total);
   document.getElementById('modal-por-vendedora').innerHTML = vendedorasOrd.length ? `
+    <div class="linha-vt">${linhasVT(resumoVT(atendimentos)).join('<br>')}</div>
     <div style="font-size:10px;font-weight:700;color:#666;text-transform:uppercase;letter-spacing:1px;margin-bottom:10px">Atendimentos por vendedora</div>
-    ${vendedorasOrd.map(([nome,v])=>`
-      <div class="vend-row">
+    ${vendedorasOrd.map(([nome,v])=>{ const r=resumoVT(atendimentos.filter(a=>a.vendedora===nome)); return `
+      <div class="vend-row" style="flex-wrap:wrap">
         <div class="vend-nome">${nome}</div>
         <div class="vend-stats">
           <span class="vend-stat vd" title="Vendas">✅${v.venda}</span>
           ${v.vendao>0?`<span class="vend-stat am" title="Vendões">🏆${v.vendao}</span>`:''}
-          ${v.wpp>0?`<span class="vend-stat wp" title="WhatsApp">📱${v.wpp}</span>`:''}
-          ${v.troca>0?`<span class="vend-stat az" title="Trocas">🔄${v.troca}</span>`:''}
+          ${v.wpp>0?`<span class="vend-stat wp" title="WhatsApp">📱${v.wpp}${tr1(r.wpp)}</span>`:''}
+          ${v.troca>0?`<span class="vend-stat az" title="Trocas">🔄${v.troca}${tr1(r.tr)}</span>`:''}
           ${v.saiu>0?`<span class="vend-stat vm" title="Sem venda">❌${v.saiu}</span>`:''}
           <span class="vend-total">${v.total} total</span>
         </div>
+        ${linhasVT(r).length?`<div style="flex-basis:100%;font-size:11px;color:#aaa;line-height:1.6">${linhasVT(r).join('<br>')}</div>`:''}
       </div>
-    `).join('')}
+    `;}).join('')}
   ` : '';
 
   const mots={};atendimentos.filter(a=>a.resultado==='saiu').forEach(a=>{if(a.motivo)mots[a.motivo]=(mots[a.motivo]||0)+1;});
@@ -399,7 +495,7 @@ window.gerarPDF = function(){
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
+  const conv=taxaConv(atendimentos);
   doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');
   doc.setFillColor(245,200,0);doc.rect(0,0,210,22,'F');
   doc.setTextColor(10,10,10);doc.setFontSize(18);doc.setFont('helvetica','bold');doc.text('LIVE!',14,14);
@@ -408,12 +504,19 @@ window.gerarPDF = function(){
   const cards=[{l:'Total',v:total,c:[245,200,0]},{l:'Vendas',v:vendas,c:[34,197,94]},{l:'Vendões',v:vendoes,c:[255,215,0]},{l:'WhatsApp',v:wppQtd,c:[37,211,102]},{l:'Trocas',v:trocas,c:[59,130,246]},{l:'Sem venda',v:saiu,c:[239,68,68]}];
   let cx=11;cards.forEach(c=>{doc.setFillColor(26,26,26);doc.roundedRect(cx,28,29.5,20,3,3,'F');doc.setFillColor(...c.c);doc.roundedRect(cx,28,29.5,2,1,1,'F');doc.setTextColor(...c.c);doc.setFontSize(16);doc.setFont('helvetica','bold');doc.text(String(c.v),cx+14.75,39,{align:'center'});doc.setTextColor(140,140,140);doc.setFontSize(7);doc.setFont('helvetica','normal');doc.text(c.l,cx+14.75,44,{align:'center'});cx+=31.7;});
   doc.setFillColor(26,26,26);doc.roundedRect(11,54,188,12,3,3,'F');doc.setTextColor(245,200,0);doc.setFontSize(10);doc.setFont('helvetica','bold');doc.text('Conversão: '+conv+'%',15,61);doc.setFillColor(40,40,40);doc.roundedRect(75,57,118,4,2,2,'F');if(conv>0){doc.setFillColor(245,200,0);doc.roundedRect(75,57,Math.min(conv*1.18,118),4,2,2,'F');}
-  doc.setTextColor(120,120,120);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('ATENDIMENTOS',11,74);
+  { const r=resumoVT(atendimentos); doc.setTextColor(185,185,185);doc.setFontSize(8);doc.setFont('helvetica','normal');doc.text('Total de vendões: '+r.tot+(r.extra?' ('+r.det+')':'')+'   |   Trocas: '+brl(r.valor)+' de diferença ('+r.revertidas+' de '+r.trocas+' com diferença)',11,70); }
+  doc.setTextColor(120,120,120);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('ATENDIMENTOS',11,75);
   doc.setFillColor(26,26,26);doc.rect(11,77,188,7,'F');doc.setTextColor(150,150,150);doc.setFontSize(7);doc.text('HORA',14,81);doc.text('VENDEDORA',34,81);doc.text('RESULTADO',75,81);doc.text('MOTIVO / DETALHE',125,81);
   const rm={venda:'Venda',vendao:'Vendão (+R$1.000)',troca_s:'Troca sem diferença',troca_c:'Troca com diferença',saiu:'Saiu sem comprar',whatsapp:'Venda WhatsApp'};
   const cm={venda:[34,197,94],vendao:[255,215,0],troca_s:[59,130,246],troca_c:[168,85,247],saiu:[239,68,68],whatsapp:[37,211,102]};
-  let y=88;atendimentos.forEach((a,i)=>{if(y>272){doc.addPage();y=20;doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');}if(i%2===0){doc.setFillColor(20,20,20);doc.rect(11,y-3,188,7,'F');}doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(a.hora,14,y);doc.text(a.vendedora,34,y);doc.setTextColor(...cm[a.resultado]);doc.text(rm[a.resultado],75,y);doc.setTextColor(165,165,165);let det=a.motivo||'';if(a.diferenca!=null)det='R$'+Number(a.diferenca).toFixed(2);if(a.valorVendao!=null)det='R$'+Number(a.valorVendao).toFixed(2);if(a.valorWhatsapp!=null)det='R$'+Number(a.valorWhatsapp).toFixed(2);if(det.length>42)det=det.substring(0,39)+'...';doc.text(det,125,y);y+=7;});
+  let y=88;atendimentos.forEach((a,i)=>{if(y>272){doc.addPage();y=20;doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');}if(i%2===0){doc.setFillColor(20,20,20);doc.rect(11,y-3,188,7,'F');}doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(a.hora,14,y);doc.text(a.vendedora,34,y);doc.setTextColor(...cm[a.resultado]);doc.text(rm[a.resultado]+(vendaoExtra(a)?' (VENDÃO)':''),75,y);doc.setTextColor(165,165,165);let det=a.motivo||'';if(a.diferenca!=null)det='R$'+Number(a.diferenca).toFixed(2);if(a.valorVendao!=null)det='R$'+Number(a.valorVendao).toFixed(2);if(a.valorWhatsapp!=null)det='R$'+Number(a.valorWhatsapp).toFixed(2);if(det.length>42)det=det.substring(0,39)+'...';doc.text(det,125,y);y+=7;});
   const mots={};atendimentos.filter(a=>a.resultado==='saiu').forEach(a=>{if(a.motivo)mots[a.motivo]=(mots[a.motivo]||0)+1;});const mo=Object.entries(mots).sort((a,b)=>b[1]-a[1]);if(mo.length){y+=6;doc.setTextColor(120,120,120);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('MOTIVOS DE NÃO-VENDA',11,y);y+=7;mo.forEach(([m,n])=>{doc.setFillColor(26,26,26);doc.rect(11,y-3,188,7,'F');doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(m,15,y);doc.setTextColor(249,115,22);doc.setFont('helvetica','bold');doc.text(n+'x',196,y,{align:'right'});y+=7;});}
+  const trV=[...new Set(atendimentos.map(a=>a.vendedora))].map(n=>[n,resumoVT(atendimentos.filter(a=>a.vendedora===n))]).filter(x=>x[1].trocas).sort((a,b)=>b[1].valor-a[1].valor);
+  if(trV.length){
+    const pag=()=>{ if(y>276){doc.addPage();y=20;doc.setFillColor(10,10,10);doc.rect(0,0,210,297,'F');} };
+    y+=6; if(y>262) y=277; pag(); doc.setTextColor(120,120,120);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('TROCAS POR VENDEDORA',11,y);y+=7;
+    trV.forEach(([n,r])=>{pag();doc.setFillColor(26,26,26);doc.rect(11,y-3,188,7,'F');doc.setFont('helvetica','normal');doc.setTextColor(185,185,185);doc.setFontSize(7);doc.text(n,15,y+1);doc.text(r.revertidas+' de '+r.trocas+' com diferença',75,y+1);doc.text(brl(r.valor),190,y+1,{align:'right'});y+=8;});
+  }
   doc.setFillColor(245,200,0);doc.rect(0,287,210,10,'F');doc.setTextColor(10,10,10);doc.setFontSize(8);doc.setFont('helvetica','bold');doc.text('LIVE! '+LOJA_NOME+' · '+ds+' · '+hs,105,293,{align:'center'});
   const pdfBlob=doc.output('blob');const blobUrl=URL.createObjectURL(pdfBlob);const link=document.createElement('a');link.href=blobUrl;link.download='LIVE_Atendimento_'+LOJA_ID+'_'+dataHoje()+'.pdf';link.target='_blank';document.body.appendChild(link);link.click();setTimeout(()=>{document.body.removeChild(link);URL.revokeObjectURL(blobUrl);},1000);
 }
@@ -428,13 +531,14 @@ window.enviarWpp = function(idx){
   const trocas=atendimentos.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu=atendimentos.filter(a=>a.resultado==='saiu').length;
   const wpps=atendimentos.filter(a=>a.resultado==='whatsapp'), wppQtd=wpps.length, wppValor=wpps.reduce((s,a)=>s+(Number(a.valorWhatsapp)||0),0);
-  const conv=total>0?Math.round(((vendas+vendoes+wppQtd)/total)*100):0;
+  const conv=taxaConv(atendimentos);
 
   let texto=`📊 *LIVE! ${LOJA_NOME}*\n📅 ${ds} · ⏰ ${hora()}\n\n`;
   texto+=`Vendas: *${vendas}* | Vendões: *${vendoes}*\n`;
   texto+=`📱 WhatsApp: *${wppQtd}* (R$ ${wppValor.toFixed(2)})\n`;
   texto+=`Trocas: *${trocas}* | Sem venda: *${saiu}*\n`;
   texto+=`Conversão: *${conv}%* | Total: *${total} atend.*\n`;
+  linhasVT(resumoVT(atendimentos)).forEach(x=>{texto+=x+'\n';});
   { const tm=tempoMedio(atendimentos); if(tm!=null) texto+=`⏱️ Tempo médio: *${fmtMin(tm)}* por atendimento\n`; }
 
   const porVend={};
@@ -442,11 +546,11 @@ window.enviarWpp = function(idx){
     if(!porVend[a.vendedora])porVend[a.vendedora]={venda:0,vendao:0,troca:0,saiu:0,total:0,wpp:0,wppValor:0,motivos:{},lista:[]};
     const v=porVend[a.vendedora];
     v.total++;
-    if(a.resultado==='whatsapp'){v.wpp++;v.wppValor+=Number(a.valorWhatsapp)||0;v.lista.push({hora:a.hora,tipo:'📱 Venda WhatsApp R$'+Number(a.valorWhatsapp).toFixed(2)});return;}
+    if(a.resultado==='whatsapp'){v.wpp++;v.wppValor+=Number(a.valorWhatsapp)||0;v.lista.push({hora:a.hora,tipo:'📱 Venda WhatsApp'+(vendaoExtra(a)?' 🏆':'')+' R$'+Number(a.valorWhatsapp).toFixed(2)});return;}
     if(a.resultado==='venda'){v.venda++;v.lista.push({hora:a.hora,tipo:'Venda'});}
     else if(a.resultado==='vendao'){v.vendao++;v.lista.push({hora:a.hora,tipo:'Vendão'+(a.valorVendao?' R$'+Number(a.valorVendao).toFixed(2):'')});}
     else if(a.resultado==='troca_s'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca sem diferença'});}
-    else if(a.resultado==='troca_c'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca com diferença'+(a.diferenca?' R$'+Number(a.diferenca).toFixed(2):'')});}
+    else if(a.resultado==='troca_c'){v.troca++;v.lista.push({hora:a.hora,tipo:'Troca com diferença'+(vendaoExtra(a)?' 🏆':'')+(a.diferenca?' R$'+Number(a.diferenca).toFixed(2):'')});}
     else if(a.resultado==='saiu'){
       v.saiu++;
       v.lista.push({hora:a.hora,tipo:'Sem venda'+(a.motivo?' - '+a.motivo:'')});
@@ -460,6 +564,7 @@ window.enviarWpp = function(idx){
     vends.forEach(([nome,v])=>{
       { const dela=atendimentos.filter(a=>a.vendedora===nome), tmv=tempoMedio(dela); texto+=`\n*${nome}*${tmv!=null?' · ⏱️ média de '+fmtMin(tmv)+' por atendimento':''}\n`; }
       texto+=`Vendas: ${v.venda} | Vendões: ${v.vendao} | Trocas: ${v.troca} | Sem venda: ${v.saiu} | Total: ${v.total}${v.wpp?` | WhatsApp: ${v.wpp} (R$ ${v.wppValor.toFixed(2)})`:''}\n`;
+      linhasVT(resumoVT(atendimentos.filter(a=>a.vendedora===nome))).forEach(x=>{texto+=x+'\n';});
       // Lista por horário
       const listaOrdenada = v.lista.sort((a,b)=>a.hora>b.hora?1:-1);
       listaOrdenada.forEach(l=>{texto+=`  ${l.hora} ${l.tipo}\n`;});
@@ -494,9 +599,7 @@ window.abrirModalPref = function(i) {
 
 window.confirmarPref = async function(idxEscolhida) {
   // Marca a vendedora escolhida como atendendo por preferência
-  fila[idxEscolhida].status = 'atendendo';
-  fila[idxEscolhida].preferencia = true;
-  if (!fila[idxEscolhida].inicio) fila[idxEscolhida].inicio = Date.now();
+  if (!abrirCliente(fila[idxEscolhida], 'pref')) return;
   await salvarFila();
   document.getElementById('modal-pref').classList.remove('show');
   mostrarToast('💜 Atendimento por preferência iniciado!');
@@ -603,6 +706,12 @@ main{padding:20px;max-width:860px;margin:0 auto}
 .btn-mwpp2{flex:1;background:#128C7E;color:#fff;border:none;border-radius:8px;font-size:12px;font-weight:800;padding:11px;cursor:pointer;font-family:'Inter',sans-serif}.btn-mwpp2:hover{opacity:.9}
 
 .btn-pref{background:rgba(168,85,247,.15);color:var(--rox);border:1px solid var(--rox)}.btn-pref:hover{background:rgba(168,85,247,.25)}
+.btn-seg{background:rgba(249,115,22,.15);color:var(--la);border:1px solid var(--la)}.btn-seg:hover{background:rgba(249,115,22,.25)}
+.card-v.multi{flex-wrap:wrap}
+.cli-lista{flex-basis:100%;display:flex;flex-direction:column;gap:6px}
+.cli-linha{display:flex;align-items:center;gap:8px;background:var(--cm);border-radius:8px;padding:8px 10px}
+.cli-nome{font-size:12px;font-weight:700;color:#ddd}.cli-tempo{font-size:11px;color:var(--az);flex:1}
+.linha-vt{font-size:12px;color:#ccc;line-height:1.7;margin-bottom:12px}
 .pref-grid{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .btn-pref-vend{border:1px solid var(--cb);background:var(--cm);border-radius:8px;padding:12px 14px;cursor:pointer;font-family:'Inter',sans-serif;font-size:13px;font-weight:600;color:#ccc;text-align:left;transition:all .15s;display:flex;align-items:center;gap:10px}
 .btn-pref-vend:hover{border-color:var(--rox);color:var(--rox);background:rgba(168,85,247,.1)}
@@ -622,7 +731,7 @@ main{padding:20px;max-width:860px;margin:0 auto}
 .live-badge{display:inline-flex;align-items:center;gap:6px;background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.3);border-radius:20px;padding:3px 10px;font-size:10px;color:var(--vd);font-weight:700}
 .live-dot{width:6px;height:6px;border-radius:50%;background:var(--vd);animation:pulse 1.5s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
-@media(max-width:600px){.resumo-grid{grid-template-columns:repeat(3,1fr)}.motivos-grid{grid-template-columns:1fr}.card-acoes{gap:4px}.btn-a{font-size:10px;padding:5px 8px}}
+@media(max-width:600px){.resumo-grid{grid-template-columns:repeat(3,1fr)}.motivos-grid{grid-template-columns:1fr}.card-v{flex-wrap:wrap}.card-acoes{gap:6px;flex-basis:100%;justify-content:flex-start}.btn-a{font-size:10px;padding:5px 8px}}
 /* ── Celular: nome em cima, botões embaixo, nada saindo da tela ── */
 @media(max-width:600px){
   html,body{overflow-x:hidden}
@@ -671,6 +780,7 @@ main{padding:20px;max-width:860px;margin:0 auto}
       <div class="resumo-card"><div class="resumo-num" style="color:var(--az)" id="cnt-troca">0</div><div class="resumo-label">Trocas</div></div>
       <div class="resumo-card"><div class="resumo-num" style="color:var(--vm)" id="cnt-saiu">0</div><div class="resumo-label">Sem venda</div></div>
     </div>
+    <div id="linha-vt" class="linha-vt"></div>
     <div class="conv-bar-wrap">
       <div><div class="conv-label">Conversão do dia</div><div class="conv-pct" id="pct-conv">—</div></div>
       <div style="flex:1"><div class="bar-out"><div class="bar-in" id="bar-conv" style="width:0%"></div></div></div>

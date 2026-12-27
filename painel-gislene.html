@@ -80,6 +80,24 @@ function agendarMeiaNoitePainel() {
 }
 
 
+// ══ REGRAS DE VENDÃO E CONVERSÃO ══
+const VENDAO_MIN = 1000;
+const brl = n => 'R$ '+Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+// WhatsApp e troca com diferença a partir de R$ 1.000 também são vendão
+function vendaoExtra(a){ return (a.resultado==='whatsapp'&&Number(a.valorWhatsapp)>=VENDAO_MIN)||(a.resultado==='troca_c'&&Number(a.diferenca)>=VENDAO_MIN); }
+function valorDoVendao(a){ return a.resultado==='vendao'?Number(a.valorVendao)||0:a.resultado==='whatsapp'?Number(a.valorWhatsapp):Number(a.diferenca); }
+// Troca com diferença conta como venda na conversão; troca sem diferença, não
+function converteu(a){ return ['venda','vendao','whatsapp'].includes(a.resultado)||(a.resultado==='troca_c'&&Number(a.diferenca)>0); }
+function taxaConv(l){ return l.length?Math.round(l.filter(converteu).length/l.length*100):0; }
+function resumoVT(l){
+  const loja=l.filter(a=>a.resultado==='vendao').length, wpp=l.filter(a=>a.resultado==='whatsapp'&&vendaoExtra(a)).length, tr=l.filter(a=>a.resultado==='troca_c'&&vendaoExtra(a)).length;
+  const trocas=l.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length, dif=l.filter(a=>a.resultado==='troca_c'&&Number(a.diferenca)>0), valor=dif.reduce((s,a)=>s+Number(a.diferenca),0);
+  const partes=[]; if(loja) partes.push(loja+' na loja'); if(wpp) partes.push(wpp+' no WhatsApp'); if(tr) partes.push(tr+' em troca');
+  return {loja,wpp,tr,extra:wpp+tr,tot:loja+wpp+tr,det:partes.join(' + '),trocas,revertidas:dif.length,valor,media:dif.length?valor/dif.length:null,maior:l.filter(a=>a.resultado==='vendao'||vendaoExtra(a)).reduce((m,a)=>Math.max(m,valorDoVendao(a)),0)};
+}
+function linhasVT(r){ const t=[]; if(r.extra) t.push('🏆 Total de vendões: '+r.tot+' ('+r.det+')'); if(r.trocas) t.push('💳 Trocas: '+brl(r.valor)+' de diferença ('+r.revertidas+' de '+r.trocas+' com diferença)'); return t; }
+const tr1 = n => n?' (🏆'+n+')':'';
+
 // ══ TEMPO DE ATENDIMENTO ══
 const LIMITE_MIN = 60; // atendimentos acima disso (esqueceu de registrar) não entram na média
 function fmtMin(m){ if(m==null||isNaN(m)) return '—'; m=Number(m); if(m<1) return '<1 min'; const r=Math.round(m); if(r<60) return r+' min'; return Math.floor(r/60)+'h'+String(r%60).padStart(2,'0'); }
@@ -96,7 +114,7 @@ function renderTudo() {
     gTrocas  += a.filter(x=>x.resultado==='troca_s'||x.resultado==='troca_c').length;
     gSaiu    += a.filter(x=>x.resultado==='saiu').length;
   });
-  const gConv = gTotal>0 ? Math.round(((gVendas+gVendoes+gWpp)/gTotal)*100) : 0;
+  const gConv = taxaConv(LOJAS.flatMap(l=>dadosLojas[l.id].atend));
   document.getElementById('g-total').textContent=gTotal;
   document.getElementById('g-vendas').textContent=gVendas;
   document.getElementById('g-vendoes').textContent=gVendoes;
@@ -115,9 +133,9 @@ function renderTudo() {
     const vendoes= atend.filter(a=>a.resultado==='vendao').length;
     const trocas = atend.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
     const saiu   = atend.filter(a=>a.resultado==='saiu').length;
-    const conv   = total>0?Math.round(((vendas+vendoes+wppL)/total)*100):0;
+    const conv   = taxaConv(atend);
     const naVez  = fila.find(v=>v.status==='aguarda');
-    const atendendo = fila.filter(v=>v.status==='atendendo').map(v=>v.nome+(v.inicio?' ('+fmtMin((Date.now()-v.inicio)/60000)+')':''));
+    const atendendo = fila.filter(v=>v.status==='atendendo').map(v=>{const n=v.clientes?Object.values(v.clientes).length:1; return v.nome+(n>1?' · '+n+' clientes':'')+(v.inicio?' ('+fmtMin((Date.now()-v.inicio)/60000)+')':'');});
     const almoco    = fila.filter(v=>v.status==='almoco').map(v=>v.nome);
     const casa      = fila.filter(v=>v.status==='casa').map(v=>v.nome);
     return `
@@ -135,8 +153,9 @@ function renderTudo() {
         <div class="loja-num-item"><span class="loja-num" style="color:#F5C800">${total}</span><span class="loja-num-l">Total</span></div>
       </div>
       <div class="bar-out" style="margin:10px 0"><div class="bar-in" style="width:${conv}%"></div></div>
+      ${linhasVT(resumoVT(atend)).length?`<div style="font-size:11px;color:#aaa;line-height:1.7;margin-bottom:8px">${linhasVT(resumoVT(atend)).join('<br>')}</div>`:''}
       <div class="fila-mini">
-        ${naVez ? `<div class="fila-mini-item vez">⭐ Na vez: <strong>${naVez.nome}</strong></div>` : '<div class="fila-mini-item vazia">Nenhuma na vez</div>'}
+        ${naVez ? `<div class="fila-mini-item vez">⭐ Na vez: <strong>${naVez.nome}</strong>${naVez.vezDesde?' · ⏳ '+fmtMin((Date.now()-naVez.vezDesde)/60000):''}</div>` : '<div class="fila-mini-item vazia">Nenhuma na vez</div>'}
         ${atendendo.length ? `<div class="fila-mini-item atend">● Atendendo: ${atendendo.join(', ')}</div>` : ''}
         ${almoco.length    ? `<div class="fila-mini-item alm">🍽️ Almoço: ${almoco.join(', ')}</div>` : ''}
         ${casa.length      ? `<div class="fila-mini-item casa">🏠 Casa: ${casa.join(', ')}</div>` : ''}
@@ -146,6 +165,60 @@ function renderTudo() {
   renderCardsHoje();
 }
 
+// ══ TEMPO NA VEZ, PREFERÊNCIA E 2º ATENDIMENTO ══
+function resumoFila(lista){
+  const esp=lista.filter(a=>a.esperaMin!=null).map(a=>Number(a.esperaMin)), seg=lista.filter(a=>a.tipoAtend==='segundo');
+  return {esp, em:esp.length?esp.reduce((s,x)=>s+x,0)/esp.length:null, emax:esp.length?Math.max(...esp):null,
+    pref:lista.filter(a=>a.tipoAtend==='pref').length, seg:seg.length, livre:seg.filter(a=>a.colegaLivre).length};
+}
+// Soma o tempo atendendo sem contar duas vezes quando havia clientes ao mesmo tempo
+function tempoOcupado(lista){
+  const iv=lista.map(a=>[Number(a.id)-Number(a.duracaoMin)*60000,Number(a.id)]).sort((a,b)=>a[0]-b[0]);
+  let tot=0,fim=-Infinity;
+  iv.forEach(([a,b])=>{ if(b>fim){ tot+=b-Math.max(a,fim); fim=b; } });
+  return tot/60000;
+}
+function filaHojeHtml(){
+  const linhas=[];
+  LOJAS.forEach(l=>{
+    const a=(dadosLojas[l.id]?.atend)||[];
+    [...new Set(a.map(x=>x.vendedora).filter(Boolean))].forEach(n=>{
+      const r=resumoFila(a.filter(x=>x.vendedora===n));
+      if(r.esp.length||r.pref||r.seg) linhas.push({n,loja:l.nome,...r});
+    });
+  });
+  const tit='<h2>⏳ TEMPO NA VEZ, PREFERÊNCIA E 2º ATENDIMENTO (HOJE)</h2>';
+  if(!linhas.length) return `<section class="dh-card" style="margin-top:16px">${tit}<div class="dh-empty">Ainda sem registros hoje.</div></section>`;
+  linhas.sort((a,b)=>(b.em??-1)-(a.em??-1));
+  const th='style="text-align:left;padding:6px 8px;font-size:10px;color:#888;text-transform:uppercase"';
+  const td='style="padding:6px 8px;font-size:12px;border-top:1px solid #222"';
+  return `<section class="dh-card" style="margin-top:16px">${tit}
+  <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+  <tr><th ${th}>Vendedora</th><th ${th}>Loja</th><th ${th}>Espera média</th><th ${th}>Maior espera</th><th ${th}>💜 Preferência</th><th ${th}>➕ 2º atend.</th><th ${th}>Com colega livre</th></tr>
+  ${linhas.map(r=>`<tr><td ${td}><strong>${r.n}</strong></td><td ${td}>${r.loja}</td><td style="padding:6px 8px;font-size:12px;border-top:1px solid #222;color:#F5C800;font-weight:800">${fmtMin(r.em)}</td><td ${td}>${fmtMin(r.emax)}</td><td ${td}>${r.pref}</td><td ${td}>${r.seg}</td><td ${td}>${r.livre}</td></tr>`).join('')}
+  </table></div>
+  <div style="font-size:10px;color:#666;margin-top:8px">Espera: de quando vira a vez até começar a atender. Almoço e casa zeram. "Com colega livre": 2º atendimento aberto com alguém esperando na fila.</div></section>`;
+}
+
+function trocasHojeHtml(){
+  const linhas=[];
+  LOJAS.forEach(l=>{
+    const a=(dadosLojas[l.id]?.atend)||[];
+    [...new Set(a.map(x=>x.vendedora).filter(Boolean))].forEach(n=>{ const r=resumoVT(a.filter(x=>x.vendedora===n)); if(r.trocas||r.tot) linhas.push({n,l:l.nome,...r}); });
+  });
+  const tit='<h2>💳 TROCAS E VENDÕES (HOJE)</h2>';
+  if(!linhas.length) return `<section class="dh-card" style="margin-top:16px">${tit}<div class="dh-empty">Ainda sem trocas ou vendões hoje.</div></section>`;
+  linhas.sort((a,b)=>b.valor-a.valor||b.tot-a.tot);
+  const th='style="text-align:left;padding:6px 8px;font-size:10px;color:#888;text-transform:uppercase"';
+  const td='style="padding:6px 8px;font-size:12px;border-top:1px solid #222"';
+  return `<section class="dh-card" style="margin-top:16px">${tit}
+  <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+  <tr><th ${th}>Vendedora</th><th ${th}>Loja</th><th ${th}>Valor em trocas</th><th ${th}>Com diferença</th><th ${th}>Média</th><th ${th}>🏆 Vendões</th></tr>
+  ${linhas.map(r=>`<tr><td ${td}><strong>${r.n}</strong></td><td ${td}>${r.l}</td><td style="padding:6px 8px;font-size:12px;border-top:1px solid #222;color:#A855F7;font-weight:800">${r.trocas?brl(r.valor):'—'}</td><td ${td}>${r.trocas?r.revertidas+' de '+r.trocas:'—'}</td><td ${td}>${r.media!=null?brl(r.media):'—'}</td><td ${td}>${r.tot}${r.extra?' ('+r.det+')':''}</td></tr>`).join('')}
+  </table></div>
+  <div style="font-size:10px;color:#666;margin-top:8px">Troca com diferença conta como venda na conversão. WhatsApp e troca a partir de R$ 1.000 também contam como vendão, sem somar atendimento.</div></section>`;
+}
+
 function tempoHojeHtml(){
   const linhas=[];
   LOJAS.forEach(l=>{
@@ -153,7 +226,7 @@ function tempoHojeHtml(){
     [...new Set(a.map(x=>x.vendedora).filter(Boolean))].forEach(n=>{
       const ok=a.filter(x=>x.vendedora===n&&x.duracaoMin!=null&&x.resultado!=='whatsapp'&&Number(x.duracaoMin)<=LIMITE_MIN);
       if(!ok.length) return;
-      linhas.push({n,loja:l.nome,tm:tempoMedio(ok),tot:ok.reduce((s,x)=>s+Number(x.duracaoMin),0),qtd:ok.length,
+      linhas.push({n,loja:l.nome,tm:tempoMedio(ok),tot:tempoOcupado(ok),qtd:ok.length,
         tmVenda:tempoMedio(ok.filter(x=>x.resultado==='venda'||x.resultado==='vendao')),tmSem:tempoMedio(ok.filter(x=>x.resultado==='saiu'))});
     });
   });
@@ -182,7 +255,7 @@ function renderCardsHoje(){
     const a=todos;
     const total=a.length, vendas=a.filter(x=>x.resultado==='venda').length, vendoes=a.filter(x=>x.resultado==='vendao').length;
     const w=todos.filter(x=>x.resultado==='whatsapp').length, trocas=a.filter(x=>x.resultado==='troca_s'||x.resultado==='troca_c').length, saiu=a.filter(x=>x.resultado==='saiu').length;
-    const conv=total?Math.round((vendas+vendoes+w)*100/total):0;
+    const conv=taxaConv(a);
     T+=total;V+=vendas;VD+=vendoes;W+=w;TR+=trocas;S+=saiu;
     a.forEach(x=>{
       if(x.vendedora){const k=id+'|'+x.vendedora;if(!vend[k])vend[k]={nome:x.vendedora,loja:nomes[id],at:0,v:0};vend[k].at++;if(x.resultado==='venda'||x.resultado==='vendao'||x.resultado==='whatsapp')vend[k].v++;}
@@ -190,7 +263,7 @@ function renderCardsHoje(){
     });
     return `<div class="dh-row"><div class="dh-store"><i style="background:${cores[id]}"></i>${nomes[id]}</div><b>${total}</b><b>${vendas}</b><b>${vendoes}</b><b>${w}</b><b>${trocas}</b><b>${saiu}</b><strong>${conv}%</strong></div>`;
   }).join('');
-  const conv=T?Math.round((V+VD+W)*100/T):0;
+  const conv=taxaConv(ordem.flatMap(id=>dadosLojas[id]?.atend||[]));
   const ranking=Object.values(vend).sort((a,b)=>b.v-a.v||b.at-a.at).slice(0,7);
   const medals=['1º','2º','3º'];
   const rankhtml=ranking.length?ranking.map((r,i)=>`<div class="dh-rank ${i<3?'top'+(i+1):''}"><span class="dh-pos">${medals[i]||i+1+'º'}</span><strong>${r.nome}</strong><span>${r.loja}</span><b>${r.at}</b><b>${r.v}</b></div>`).join(''):'<div class="dh-empty">Nenhum atendimento registrado hoje.</div>';
@@ -203,7 +276,7 @@ function renderCardsHoje(){
   </div><div class="dh-grid dh-bottom">
     <section class="dh-card dh-ranking"><h2>🏆 RANKING DE VENDEDORAS (HOJE)</h2><div class="dh-rtable"><div class="dh-rhead"><span>#</span><span>Vendedora</span><span>Loja</span><span>Atend.</span><span>Vendas</span></div>${rankhtml}</div></section>
     <section class="dh-card dh-evo"><h2>📈 EVOLUÇÃO DO DIA</h2><div class="dh-chart"><div class="dh-bars">${barhtml}</div></div></section>
-  </div>${tempoHojeHtml()}`;
+  </div>${trocasHojeHtml()}${tempoHojeHtml()}${filaHojeHtml()}`;
 }
 
 // ══════════════════ ANÁLISE MENSAL ══════════════════
@@ -309,8 +382,8 @@ function renderComparativo(periodoA, periodoB, valA, valB) {
     document.getElementById('analise-comparativo').style.display = 'block';
 
   const totalA = periodoA.length, totalB = periodoB.length;
-  const vendasA = periodoA.filter(a=>a.resultado==='venda'||a.resultado==='vendao'||a.resultado==='whatsapp').length;
-  const vendasB = periodoB.filter(a=>a.resultado==='venda'||a.resultado==='vendao'||a.resultado==='whatsapp').length;
+  const vendasA = periodoA.filter(converteu).length;
+  const vendasB = periodoB.filter(converteu).length;
   const convA = totalA>0?Math.round((vendasA/totalA)*100):0;
   const convB = totalB>0?Math.round((vendasB/totalB)*100):0;
   const saiuA = periodoA.filter(a=>a.resultado==='saiu').length;
@@ -352,7 +425,7 @@ function renderAnaliseMensal(atendimentos, selMes) {
   const vendas = atendimentos.filter(a=>a.resultado==='venda').length;
   const vendoes = atendimentos.filter(a=>a.resultado==='vendao').length;
   const wppAm = atendimentos.filter(a=>a.resultado==='whatsapp').length;
-  const conv = total>0 ? Math.round(((vendas+vendoes+wppAm)/total)*100) : 0;
+  const conv = taxaConv(atendimentos);
 
   document.getElementById('am-total').textContent = total;
   document.getElementById('am-saiu').textContent = saiu.length;
@@ -466,7 +539,7 @@ function calcFechLoja(atend) {
   const wpp     = atend.filter(a=>a.resultado==='whatsapp').length;
   const trocas  = atend.filter(a=>a.resultado==='troca_s'||a.resultado==='troca_c').length;
   const saiu    = atend.filter(a=>a.resultado==='saiu').length;
-  const conv    = total>0 ? Math.round(((vendas+vendoes+wpp)/total)*100) : 0;
+  const conv    = taxaConv(atend);
 
   // Ranking vendedoras
   const porVend = {};
@@ -498,7 +571,8 @@ function calcFechLoja(atend) {
   });
   const motivosOrd = Object.entries(motivos).sort((a,b)=>b[1]-a[1]).slice(0,5);
 
-  return {total, vendas, vendoes, wpp, trocas, saiu, conv, rankVend, horasOrd, motivosOrd};
+  rankVend.forEach(([n,v])=>{ v.r=resumoVT(atend.filter(a=>a.vendedora===n)); });
+  return {r:resumoVT(atend), total, vendas, vendoes, wpp, trocas, saiu, conv, rankVend, horasOrd, motivosOrd};
 }
 
 function renderFechamento() {
@@ -530,15 +604,17 @@ function renderFechamento() {
       </div>
 
       <div class="bar-out"><div class="bar-in" style="width:${d.conv}%"></div></div>
+      <div style="font-size:12px;color:#ccc;line-height:1.7;margin-top:10px">${linhasVT(d.r).join('<br>')}</div>
 
       ${d.rankVend.length ? `
       <div class="fech-secao">
         <div class="fech-secao-titulo">🏆 Ranking de Vendedoras</div>
         ${d.rankVend.map(([nome,v],i) => `
-          <div class="fech-rank-row">
+          <div class="fech-rank-row" style="flex-wrap:wrap">
             <span class="fech-rank-pos">${medalhas[i]||i+1+'º'}</span>
             <span class="fech-rank-nome">${nome}</span>
-            <span class="fech-rank-stats">✅${v.venda} 🏆${v.vendao} 📱${v.wpp} 🔄${v.troca} ❌${v.saiu} · ${v.total} atend.</span>
+            <span class="fech-rank-stats">✅${v.venda} 🏆${v.vendao} 📱${v.wpp}${tr1(v.r.wpp)} 🔄${v.troca}${tr1(v.r.tr)} ❌${v.saiu} · ${v.total} atend.</span>
+            ${linhasVT(v.r).length?`<span style="flex-basis:100%;font-size:11px;color:#aaa;line-height:1.6">${linhasVT(v.r).join('<br>')}</span>`:''}
           </div>`).join('')}
       </div>` : ''}
 
@@ -585,6 +661,7 @@ window.enviarFechamentoWpp = function(wppIdx) {
     texto += '*' + loja.nome + '*\n';
     texto += 'Atend: ' + d.total + ' | Vendas: ' + d.vendas + ' | Vendões: ' + d.vendoes + ' | WPP: ' + d.wpp + '\n';
     texto += 'Trocas: ' + d.trocas + ' | Sem venda: ' + d.saiu + ' | Conversão: *' + d.conv + '%*\n';
+    linhasVT(d.r).forEach(function(x){ texto += x + '\n'; });
 
     if (d.rankVend.length) {
       texto += '\nRanking:\n';
@@ -593,7 +670,7 @@ window.enviarFechamentoWpp = function(wppIdx) {
         const nome = item2[0]; const v = item2[1];
         texto += (i+1) + 'º ' + nome + ': ' + v.total + ' atend.\n';
         texto += 'Vendas: ' + v.venda + ' | Vendões: ' + v.vendao + ' | WPP: ' + v.wpp + '\n';
-        texto += 'Trocas: ' + v.troca + ' | Sem venda: ' + v.saiu + '\n\n';
+        texto += 'Trocas: ' + v.troca + ' | Sem venda: ' + v.saiu + '\n' + linhasVT(v.r).map(function(x){return x+'\n';}).join('') + '\n';
       });
     }
 
@@ -686,7 +763,7 @@ function edRenderLista() {
       <div class="ed-left">
         <span style="font-size:18px">${em[a.resultado]||'?'}</span>
         <div>
-          <div class="ed-res ${a.resultado}">${rm[a.resultado]||a.resultado}${a.valorVendao!=null?' · R$'+Number(a.valorVendao).toFixed(2):''}${a.valorWhatsapp!=null?' · R$'+Number(a.valorWhatsapp).toFixed(2):''}${a.diferenca!=null?' · R$'+Number(a.diferenca).toFixed(2):''}</div>
+          <div class="ed-res ${a.resultado}">${rm[a.resultado]||a.resultado}${vendaoExtra(a)?' 🏆':''}${a.valorVendao!=null?' · R$'+Number(a.valorVendao).toFixed(2):''}${a.valorWhatsapp!=null?' · R$'+Number(a.valorWhatsapp).toFixed(2):''}${a.diferenca!=null?' · R$'+Number(a.diferenca).toFixed(2):''}</div>
           <div class="ed-det">${a.motivo||''}${a.categoria?' · '+a.categoria:''}</div>
         </div>
       </div>
@@ -934,9 +1011,10 @@ function renderRanking(atend) {
     }).join('');
   }
 
+  const rv = entries.map(([n])=>[n,resumoVT(atend.filter(a=>(a.vendedora||'?')===n))]);
   document.getElementById('rank-vendao').innerHTML = buildList(
-    [...entries].sort((a,b)=>b[1].vendoes-a[1].vendoes).filter(([,v])=>v.vendoes>0),
-    v => v.vendoes, v => `${v.total} atend`
+    rv.filter(([,v])=>v.tot>0).sort((a,b)=>b[1].tot-a[1].tot),
+    v => v.tot, v => v.det
   );
   document.getElementById('rank-wpp-qtd').innerHTML = buildList(
     [...entries].sort((a,b)=>b[1].wppQtd-a[1].wppQtd).filter(([,v])=>v.wppQtd>0),
@@ -959,8 +1037,8 @@ function renderRanking(atend) {
     v => v.trocasC, v => `${v.total} atend`
   );
   document.getElementById('rank-maior-vendao').innerHTML = buildList(
-    [...entries].sort((a,b)=>b[1].vendaoMaior-a[1].vendaoMaior).filter(([,v])=>v.vendaoMaior>0),
-    v => 'R$'+v.vendaoMaior.toFixed(2), null
+    rv.filter(([,v])=>v.maior>0).sort((a,b)=>b[1].maior-a[1].maior),
+    v => 'R$'+v.maior.toFixed(2), null
   );
   document.getElementById('rank-maior-troca-c').innerHTML = buildList(
     [...entries].sort((a,b)=>b[1].trocaCMaior-a[1].trocaCMaior).filter(([,v])=>v.trocaCMaior>0),
@@ -970,6 +1048,23 @@ function renderRanking(atend) {
     entries.filter(([,v])=>v.tempos.length>0).map(([n,v])=>[n,{...v,tm:v.tempos.reduce((s,x)=>s+x,0)/v.tempos.length}]).sort((a,b)=>b[1].tm-a[1].tm),
     v => fmtMin(v.tm), v => `${v.tempos.length} atend c/ tempo`
   );
+  // Tempo na vez, preferência e 2º atendimento
+  document.getElementById('rank-troca-valor').innerHTML = buildList(
+    rv.filter(([,v])=>v.valor>0).sort((a,b)=>b[1].valor-a[1].valor), v => brl(v.valor), v => v.revertidas+' de '+v.trocas+' · média '+brl(v.media)
+  );
+  const rf = entries.map(([n])=>[n,resumoFila(atend.filter(a=>(a.vendedora||'?')===n))]);
+  document.getElementById('rank-espera').innerHTML = buildList(
+    rf.filter(([,v])=>v.esp.length>0).sort((a,b)=>b[1].em-a[1].em), v => fmtMin(v.em), v => 'maior '+fmtMin(v.emax)
+  );
+  document.getElementById('rank-pref').innerHTML = buildList(
+    rf.filter(([,v])=>v.pref>0).sort((a,b)=>b[1].pref-a[1].pref), v => v.pref, null
+  );
+  document.getElementById('rank-segundo').innerHTML = buildList(
+    rf.filter(([,v])=>v.seg>0).sort((a,b)=>b[1].seg-a[1].seg), v => v.seg, v => v.livre+' c/ colega livre'
+  );
+  const porHora = {};
+  atend.forEach(a=>{ if(a.esperaMin==null||!a.horaInicio) return; const h=String(a.horaInicio).slice(0,2); (porHora[h]=porHora[h]||[]).push(Number(a.esperaMin)); });
+  document.getElementById('rank-espera-hora').innerHTML = Object.keys(porHora).sort().map(h=>`<div class="rank-row"><span class="rank-nome">${h}h</span><span class="rank-num" style="color:var(--am)">${fmtMin(porHora[h].reduce((s,x)=>s+x,0)/porHora[h].length)}</span><span class="rank-de">${porHora[h].length} atend</span></div>`).join('') || '<div style="color:#555;font-size:12px;padding:8px">Sem dados</div>';
   document.getElementById('rank-saiu').innerHTML = buildList(
     [...entries].sort((a,b)=>b[1].saiu-a[1].saiu).filter(([,v])=>v.saiu>0),
     v => v.saiu, v => `${v.total} atend`
@@ -1404,6 +1499,26 @@ main{padding:24px;max-width:1100px;margin:0 auto}
         <div class="ranking-bloco">
           <div class="ranking-titulo" style="color:var(--az)">⏱️ Tempo Médio de Atendimento</div>
           <div id="rank-tempo"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:var(--rox)">💰 Valor em Trocas</div>
+          <div id="rank-troca-valor"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:var(--am)">⏳ Tempo Médio na Vez</div>
+          <div id="rank-espera"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:var(--am)">🕐 Tempo na Vez por Horário</div>
+          <div id="rank-espera-hora"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:var(--rox)">💜 Mais Preferência</div>
+          <div id="rank-pref"></div>
+        </div>
+        <div class="ranking-bloco">
+          <div class="ranking-titulo" style="color:#F97316">➕ Mais 2º Atendimento</div>
+          <div id="rank-segundo"></div>
         </div>
       </div>
     </div>
